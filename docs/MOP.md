@@ -422,6 +422,10 @@ el motivo y no puede inscribirse.
 **Si falla:** el comando no deja nada a medias: o carga todo o no carga nada. Se
 corrige la causa y se vuelve a correr sobre la misma rama vacía.
 
+**Probar con una copia de producción:** cuando hace falta revisar un arreglo con los datos
+reales (por ejemplo, una recuperación de datos), se usa una rama completa en vez de una
+*schema only*. El recorrido está en [PROBAR_RAMA_NEON.md](PROBAR_RAMA_NEON.md).
+
 ### OP-12 · Crear o renovar el usuario de base de la app
 
 **Cuándo:** una vez por rama, y cada vez que haya que cambiar su contraseña: por
