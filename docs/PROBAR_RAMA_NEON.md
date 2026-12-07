@@ -48,24 +48,39 @@ consola: en la rama, **Connect**, con la opción *Connection pooling* apagada.
 
 La cadena incluye la contraseña: no se pega en ningún archivo que se suba al repo.
 
-## 3. Preparar el proyecto
+## 3. Elegir cómo levantarla
 
-Si es la primera vez, seguir [INSTALACION_MANUAL.md](INSTALACION_MANUAL.md) hasta tener el
-entorno virtual y las dependencias. En resumen:
+Hay dos formas. Las dos dan el mismo resultado; elegí la que ya uses para desarrollar.
+
+- **A. Con Python en tu máquina** (pasos 4A y 5A): necesita Python y el entorno virtual.
+- **B. Con Docker** (pasos 4B y 5B): solo necesita Docker.
+
+En las dos, primero:
 
 ```bash
 git clone https://github.com/ISFDYT-210/Simef.git
 cd Simef
 git switch develop            # o la rama del arreglo que se quiere revisar
-python3 -m venv env
-source env/bin/activate       # en Windows: env\Scripts\activate
-pip install -r requirements.txt
 cp .env.example .env
 ```
 
-## 4. Apuntar el `.env` a la rama
+El `.env` está en `.gitignore`, así que no se sube.
 
-El `.env` está en `.gitignore`, así que no se sube. Dejar estas líneas:
+En las dos, **nunca se corre `migrate`**: cambiaría el esquema de la rama y la prueba
+dejaría de parecerse a producción. Si la app falla porque a la rama le falta una
+migración, avisar al responsable de la base en vez de aplicarla.
+
+## 4A. Con Python: preparar el entorno y el `.env`
+
+Si es la primera vez, ver [INSTALACION_MANUAL.md](INSTALACION_MANUAL.md). En resumen:
+
+```bash
+python3 -m venv env
+source env/bin/activate       # en Windows: env\Scripts\activate
+pip install -r requirements.txt
+```
+
+En el `.env`, dejar estas líneas:
 
 ```ini
 DEBUG=True
@@ -79,7 +94,7 @@ EMAIL_HOST_PASSWORD=
 Las credenciales de correo quedan **vacías a propósito**: la rama tiene correos reales, y
 así la app no puede mandarles nada (recuperar contraseña, avisos) mientras probás.
 
-## 5. Levantar la app
+## 5A. Con Python: levantar la app
 
 ```bash
 python manage.py runserver
@@ -87,10 +102,53 @@ python manage.py runserver
 
 Abrir <http://127.0.0.1:8000>. Si el puerto está ocupado: `python manage.py runserver 8001`.
 
-**No correr `migrate`** ni levantar con `docker compose up` (su entrypoint corre
-`migrate`): cambiaría el esquema de la rama y la prueba dejaría de parecerse a
-producción. Si la app falla porque a la rama le falta una migración, avisar al
-responsable de la base en vez de aplicarla.
+## 4B. Con Docker: preparar la imagen
+
+El `.env` queda como lo usás para desarrollar con Docker (ver [DOCKER.md](DOCKER.md)). La
+cadena de la rama **no** se pone en el `.env`: se pasa solo en el comando del paso 5B.
+
+Construir la imagen (una vez, y de nuevo si cambia `requirements.txt` o el `Dockerfile`):
+
+```bash
+docker build -t simef-web .
+```
+
+**No usar `docker compose up`** para esta prueba, por dos motivos:
+- `entrypoint.sh` corre `migrate` cada vez que arranca el contenedor;
+- `docker-compose.override.yml` reemplaza el `DATABASE_URL` por el de la base local
+  `db`, así que la app nunca vería la rama.
+
+## 5B. Con Docker: levantar la app
+
+En una terminal de Linux, macOS o WSL:
+
+```bash
+read -rs DATABASE_URL && export DATABASE_URL   # pegar la cadena del paso 2 y Enter; no se muestra
+
+docker run --rm -it --name simef-prueba \
+  -v "$PWD":/app -w /app \
+  --env-file .env \
+  -e DATABASE_URL -e DEBUG=True -e ALLOWED_HOSTS=localhost,127.0.0.1 \
+  -e EMAIL_HOST_USER= -e EMAIL_HOST_PASSWORD= \
+  -p 127.0.0.1:8000:8000 \
+  --entrypoint python simef-web manage.py runserver 0.0.0.0:8000
+```
+
+Qué hace cada parte:
+- `--entrypoint python … runserver` saltea `entrypoint.sh`, así no se corre `migrate`;
+- `-e DATABASE_URL` pasa la cadena desde la terminal, sin escribirla en ningún archivo ni
+  dejarla en el historial;
+- los `-e` pisan lo que diga el `.env`: el correo queda vacío a propósito, igual que en 4A;
+- `-v "$PWD":/app` monta el código, así se prueba la rama de git en la que estés parado;
+- `-p 127.0.0.1:8000:8000` publica la app solo en tu máquina, no en la red.
+
+Abrir <http://127.0.0.1:8000>. Si el puerto está ocupado, cambiar el primer número:
+`-p 127.0.0.1:8001:8000`. Para parar: `Ctrl+C` (el `--rm` borra el contenedor).
+
+Si ya tenés levantado el compose de desarrollo en el 8000, frenarlo antes con
+`docker compose stop web` o usar otro puerto.
+
+## Entrar a la app
 
 Para entrar se usa una cuenta real de la rama (por ejemplo, la de un administrativo de
 prueba que te indique el responsable). No se cambian contraseñas de usuarios reales.
@@ -110,8 +168,10 @@ materias sí; nombres, DNI o correos de personas, no.
 ## 7. Al terminar
 
 1. Parar el servidor (`Ctrl+C`).
-2. Sacar la cadena del `.env` (volver a `DATABASE_URL=postgres://simef:simef@db:5432/simef`
-   o borrar la línea).
+2. Sacar la cadena:
+   - con Python: del `.env` (volver a `DATABASE_URL=postgres://simef:simef@db:5432/simef`
+     o borrar la línea);
+   - con Docker: cerrar la terminal o correr `unset DATABASE_URL`.
 3. Avisar al responsable de la base para que **borre la rama** en Neon (**Branches →
    ⋯ → Delete**). Una rama olvidada es una copia más de los datos personales.
 
@@ -122,5 +182,8 @@ materias sí; nombres, DNI o correos de personas, no.
 | `could not translate host name` | La cadena está mal copiada o la rama fue borrada. |
 | `password authentication failed` | Se reseteó la contraseña del rol: pedir la cadena nueva. |
 | La primera carga tarda unos segundos | La rama estaba suspendida y Neon la está despertando. |
-| `relation ... does not exist` / `column ... does not exist` | La rama tiene un esquema más viejo que el código. Ver el paso 5: no migrar, avisar. |
+| `relation ... does not exist` / `column ... does not exist` | La rama tiene un esquema más viejo que el código. Ver el paso 3: no migrar, avisar. |
 | `DisallowedHost` | Falta `localhost` o `127.0.0.1` en `ALLOWED_HOSTS`. |
+| Docker: `port is already allocated` | El puerto está en uso (por ejemplo, por el compose de desarrollo): usar otro. |
+| Docker: la app muestra datos de la base local | Se levantó con `docker compose up`. Usar el comando del paso 5B. |
+| Docker: `Unable to find image 'simef-web'` | Falta el `docker build` del paso 4B. |
