@@ -19,7 +19,7 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from inscripcionFinales.models import (
-    Carrera, EstadoCursada, InscripcionFinal, Materia, MateriaCorrelativa, MesaFinal, RegistroAuditoria,
+    Carrera, EstadoCursada, InscripcionFinal, Instituto, Materia, MateriaCorrelativa, MesaFinal, RegistroAuditoria,
     TribunalMesa, Usuario, usuarios_materia,
 )
 
@@ -1759,3 +1759,54 @@ class CorreoQueFalla:
 
     def send_messages(self, mensajes):
         raise ConnectionRefusedError('SMTP inaccesible')
+
+
+class CrearCarreraPermisosTest(TestCase):
+    """Crear carrera exige la misma capacidad que listar y editar carreras."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.instituto = Instituto.objects.create(
+            nombre_instituto='ISFDyT 210', email_instituto='i210@test.com',
+            direccion='Calle 1', localidad='Loc', ciudad='Ciudad')
+        cls.estudiante = crear_usuario('est_carr@test.com', 'Estudiante', 'Est Carrera', 80)
+        cls.profesor = crear_usuario('prof_carr@test.com', 'Profesor', 'Prof Carrera', 81)
+        cls.secretario = crear_usuario('sec_carr@test.com', 'Secretario', 'Sec Carrera', 82)
+        cls.super_admin = crear_usuario('adm_carr@test.com', 'Estudiante', 'Admin Carrera', 83, is_superuser=True)
+
+    def datos(self):
+        return {'nombre_carrera': 'Nueva Carrera', 'num_resolucion': '123/26',
+                'duracion_carrera': 3, 'instituto': self.instituto.pk}
+
+    def test_estudiante_no_puede_abrir_crear_carrera(self):
+        self.client.force_login(self.estudiante)
+        self.assertEqual(self.client.get('/career/').status_code, 403)
+
+    def test_estudiante_no_puede_crear_carrera_por_post(self):
+        self.client.force_login(self.estudiante)
+        r = self.client.post('/career/', self.datos())
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual(Carrera.objects.count(), 0)
+
+    def test_profesor_no_puede_abrir_crear_carrera(self):
+        self.client.force_login(self.profesor)
+        self.assertEqual(self.client.get('/career/').status_code, 403)
+
+    def test_secretario_puede_crear_carrera(self):
+        self.client.force_login(self.secretario)
+        r = self.client.post('/career/', self.datos())
+        self.assertEqual(r.status_code, 302)
+        self.assertTrue(Carrera.objects.filter(nombre_carrera='Nueva Carrera').exists())
+
+    def test_super_admin_puede_crear_carrera(self):
+        self.client.force_login(self.super_admin)
+        self.assertEqual(self.client.get('/career/').status_code, 200)
+
+    def test_sin_sesion_va_al_login(self):
+        r = self.client.get('/career/')
+        self.assertEqual(r.status_code, 302)
+        self.assertIn('/accounts/login/', r.url)
+
+    def test_ruta_institut_ya_no_existe(self):
+        self.client.force_login(self.secretario)
+        self.assertEqual(self.client.get('/institut/').status_code, 404)

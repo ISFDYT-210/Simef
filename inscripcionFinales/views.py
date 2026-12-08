@@ -395,8 +395,8 @@ class institutoView(CreateView):
         return redirect('/')
     
 
-class carreraView(CreateView):
-       
+class carreraView(CapacidadRequeridaMixin, CreateView):
+    capacidades_requeridas = ('gestionar_materias',)
     model = Carrera
     form_class = carreraForm
 

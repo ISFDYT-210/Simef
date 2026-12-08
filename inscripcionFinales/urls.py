@@ -26,7 +26,6 @@ urlpatterns = [
     path("career/", login_required(carreraView.as_view(template_name= 'carrera.html')), name='carrera'),
     path('lista_carreras/', lista_carreras, name='lista_carreras'),
     path('editar_carrera/<int:id>/', login_required(editar_carrera), name='editar_carrera'),
-    path("institut/", login_required(carreraView.as_view(template_name= 'instituto.html')), name='instituto'),
     path("show_profile/", login_required(profileviews.as_view(template_name= 'registration/profile.html')), name='profile'),
     path("change_password/", auth_views.PasswordChangeView.as_view(template_name = 'registration/change_password.html'),name = 'cambiar_contraseña'),
     path("change_password_done/",auth_views.PasswordChangeDoneView.as_view(template_name='registration/success_password.html'), name='password_change_done'),
