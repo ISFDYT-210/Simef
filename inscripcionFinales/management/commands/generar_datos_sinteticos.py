@@ -199,7 +199,7 @@ class Command(BaseCommand):
                     llamado=mesas_pasadas[indice_mesa],
                     ausente=ausente,
                     nota=nota,
-                    aprobada=None if ausente else nota >= 4,
+                    aprobada=False if ausente else nota >= 4,
                 )
                 if nota is not None and nota >= 4:
                     cursada = usuarios_materia.objects.get(usuario=estudiante, materia=materias[clave])
