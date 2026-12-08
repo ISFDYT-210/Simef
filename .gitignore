@@ -1,29 +1,86 @@
-.vscode
-.idea
-*.pyc
-media/
-db.sqlite3
-debug.log
-gestioninstituto_models_*.png
+# ── Python ────────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+.eggs/
+pip-log.txt
+pip-delete-this-directory.txt
+
+# Entornos virtuales
 env/
 venv/
+.venv/
+ENV/
+
+# Tests, cobertura y linters
+.pytest_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+.tox/
+.nox/
+.hypothesis/
+.mypy_cache/
+.ruff_cache/
+
+# ── Django ────────────────────────────────────────────────────────────────
+media/
+db.sqlite3
+db.sqlite3-journal
+local_settings.py
+*.log
+gestioninstituto_models_*.png
+
+# ── Secretos y configuración local ────────────────────────────────────────
+# .env tiene las credenciales; .env.example es la plantilla y sí se versiona.
 .env
+.env.*
+!.env.example
+*.pem
+.vercel/
+
+# Copias de la base y datos reales (nunca al repo: es público).
+backups/
+*.dump
+
+# ── Frontend / Tailwind ───────────────────────────────────────────────────
+node_modules/
 tailwindcss
 tailwindcss.exe
-graft
-.claude/
-.ignore
-.mcp.json
-backups/
 
-# Copias y borradores: se acumularon 13 .bak, 8 accesos directos de Windows y un
-# "views - copia.py" antes de que esto estuviera aca.
+# ── Editores y sistema operativo ──────────────────────────────────────────
+.vscode
+.idea
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ── Herramientas de agentes de IA ─────────────────────────────────────────
+.claude/
+.superpowers/
+.mcp.json
+.ignore
+graft
+.tools/
+.trail/
+# Salida de graphify, si alguna vez se adopta la herramienta.
+graphify-out/
+
+# ── Copias y borradores ───────────────────────────────────────────────────
+# Se acumularon 13 .bak, 8 accesos directos de Windows y un
+# "views - copia.py" antes de que esto estuviera acá.
 *.bak
 *.lnk
 *_viejo.html
 
-# Salida de graphify, si alguna vez se adopta la herramienta.
-graphify-out/
-
-# Archivos de bloqueo que deja LibreOffice mientras una planilla esta abierta.
+# Archivos de bloqueo que deja LibreOffice mientras una planilla está abierta.
 .~lock.*#
