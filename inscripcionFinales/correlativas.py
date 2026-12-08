@@ -358,9 +358,10 @@ def finales_con_requisitos(usuario):
     # Bloquea una segunda inscripción simultánea mientras haya una SIN
     # resultado todavía. Una vez cargado el resultado (nota o ausente), ya no
     # cuenta acá: si quedan oportunidades, el alumno puede volver a anotarse.
+    # #309: mismo criterio de pendiente que el modelo; un Ausente nunca queda abierto.
     materias_con_mesa_inscripta = set(
-        InscripcionFinal.objects.de_alta().filter(
-            usuario_id=usuario.id, llamado__materia_id__in=materia_ids, aprobada__isnull=True,
+        InscripcionFinal.objects.de_alta().sin_resultado().filter(
+            usuario_id=usuario.id, llamado__materia_id__in=materia_ids,
         ).values_list('llamado__materia_id', flat=True)
     )
 

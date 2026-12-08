@@ -24,7 +24,7 @@
           <tr class="fila-insc hover:bg-slate-50" x-show="filaVisible($el)">
             <td class="px-5 py-3 font-medium text-tinta-900">{{ materia.materia }}</td>
             <td class="px-5 py-3">{{ materia.usuario }}</td>
-            <td class="px-5 py-3"><span class="rounded-full bg-tinta-50 px-2.5 py-1 text-xs font-semibold text-tinta-700">{{ materia.get_modalidad_display }}</span></td>
+            <td class="px-5 py-3"><span class="rounded-full bg-tinta-50 px-2.5 py-1 text-xs font-semibold text-tinta-700">{{ materia.get_modalidad_display|default:"—" }}</span></td>
             <td class="px-5 py-3">{{ materia.nota_cursada|default:"—" }}</td>
             <td class="px-5 py-3">{{ materia.nota_final|default:"—" }}</td>
             <td class="px-5 py-3">

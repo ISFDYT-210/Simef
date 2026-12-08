@@ -13,7 +13,7 @@
         {% for materia in materias %}
         <tr class="hover:bg-slate-50">
           <td class="px-5 py-3 font-medium text-tinta-900">{{ materia.materia }}</td>
-          <td class="px-5 py-3">{{ materia.get_modalidad_display }}</td>
+          <td class="px-5 py-3">{{ materia.get_modalidad_display|default:"—" }}</td>
           <td class="px-5 py-3 text-right">
             {% if materia.estado == 'APROBADO' %}
               <span class="rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">Final aprobado{% if materia.nota_final %}: {{ materia.nota_final }}{% endif %}</span>

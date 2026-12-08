@@ -16,10 +16,11 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection
 from django.test import TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
+from django.urls import reverse
 from django.utils import timezone
 
 from inscripcionFinales.models import (
-    Carrera, EstadoCursada, InscripcionFinal, Materia, MateriaCorrelativa, MesaFinal, RegistroAuditoria,
+    Carrera, EstadoCursada, InscripcionFinal, Instituto, Materia, MateriaCorrelativa, MesaFinal, RegistroAuditoria,
     TribunalMesa, Usuario, usuarios_materia,
 )
 
@@ -949,6 +950,45 @@ class InscribirFinalReinscripcionTest(TestCase):
         self.assertIn('oportunidades', respuesta['message'])
         self.assertFalse(InscripcionFinal.objects.filter(usuario=self.alumno, llamado=mesa_nueva).exists())
 
+    def test_un_ausente_viejo_sin_aprobada_no_cuenta_como_inscripcion_abierta(self):
+        """#309: filas viejas con ausente=True y aprobada NULL ya tienen resultado."""
+        mesa_pasada = MesaFinal.objects.create(
+            materia=self.materia, llamado=timezone.now() - timedelta(days=30), inscripcionAbierta=False)
+        InscripcionFinal.objects.create(
+            usuario=self.alumno, llamado=mesa_pasada, ausente=True, aprobada=None, nota=None)
+        mesa_nueva = self.mesa_abierta()
+
+        respuesta = self.client.post('/inscribir_final/', {'usuario': self.alumno.id, 'llamado': mesa_nueva.id}).json()
+
+        self.assertEqual(respuesta['status'], 'success')
+        self.assertTrue(InscripcionFinal.objects.filter(usuario=self.alumno, llamado=mesa_nueva).exists())
+
+
+class ListaFinalesInscriptosUserTest(TestCase):
+    """Mis finales inscriptos (/listaFinalesEst/) muestra solo lo que sigue sin resultado (#309)."""
+
+    @classmethod
+    def setUpTestData(cls):
+        carrera = Carrera.objects.create(nombre_carrera='Tecnicatura')
+        cls.materia = Materia.objects.create(nombre_materia='Didáctica', carrera=carrera, anio=2)
+        cls.alumno = crear_usuario('alu_mis_finales@test.com', 'Estudiante', 'Alumno', 82)
+        cls.alumno.carrera.add(carrera)
+
+    def test_un_ausente_viejo_no_aparece_y_una_pendiente_si(self):
+        mesa_pasada = MesaFinal.objects.create(
+            materia=self.materia, llamado=timezone.now() - timedelta(days=30), inscripcionAbierta=False)
+        ausente_viejo = InscripcionFinal.objects.create(
+            usuario=self.alumno, llamado=mesa_pasada, ausente=True, aprobada=None, nota=None)
+        mesa_nueva = MesaFinal.objects.create(
+            materia=self.materia, llamado=timezone.now() + timedelta(days=5), inscripcionAbierta=True)
+        pendiente = InscripcionFinal.objects.create(usuario=self.alumno, llamado=mesa_nueva)
+
+        self.client.force_login(self.alumno)
+        finales = list(self.client.get('/listaFinalesEst/').context['finales'])
+
+        self.assertIn(pendiente, finales)
+        self.assertNotIn(ausente_viejo, finales)
+
 
 class InscripcionMesaFormValidaReglasTest(TestCase):
     """
@@ -1759,3 +1799,129 @@ class CorreoQueFalla:
 
     def send_messages(self, mensajes):
         raise ConnectionRefusedError('SMTP inaccesible')
+
+
+class CrearCarreraPermisosTest(TestCase):
+    """Crear carrera exige la misma capacidad que listar y editar carreras."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.instituto = Instituto.objects.create(
+            nombre_instituto='ISFDyT 210', email_instituto='i210@test.com',
+            direccion='Calle 1', localidad='Loc', ciudad='Ciudad')
+        cls.estudiante = crear_usuario('est_carr@test.com', 'Estudiante', 'Est Carrera', 80)
+        cls.profesor = crear_usuario('prof_carr@test.com', 'Profesor', 'Prof Carrera', 81)
+        cls.secretario = crear_usuario('sec_carr@test.com', 'Secretario', 'Sec Carrera', 82)
+        cls.super_admin = crear_usuario('adm_carr@test.com', 'Estudiante', 'Admin Carrera', 83, is_superuser=True)
+
+    def datos(self):
+        return {'nombre_carrera': 'Nueva Carrera', 'num_resolucion': '123/26',
+                'duracion_carrera': 3, 'instituto': self.instituto.pk}
+
+    def test_estudiante_no_puede_abrir_crear_carrera(self):
+        self.client.force_login(self.estudiante)
+        self.assertEqual(self.client.get('/career/').status_code, 403)
+
+    def test_estudiante_no_puede_crear_carrera_por_post(self):
+        self.client.force_login(self.estudiante)
+        r = self.client.post('/career/', self.datos())
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual(Carrera.objects.count(), 0)
+
+    def test_profesor_no_puede_abrir_crear_carrera(self):
+        self.client.force_login(self.profesor)
+        self.assertEqual(self.client.get('/career/').status_code, 403)
+
+    def test_secretario_puede_crear_carrera(self):
+        self.client.force_login(self.secretario)
+        r = self.client.post('/career/', self.datos())
+        self.assertEqual(r.status_code, 302)
+        self.assertTrue(Carrera.objects.filter(nombre_carrera='Nueva Carrera').exists())
+
+    def test_super_admin_puede_crear_carrera(self):
+        self.client.force_login(self.super_admin)
+        self.assertEqual(self.client.get('/career/').status_code, 200)
+
+    def test_sin_sesion_va_al_login(self):
+        r = self.client.get('/career/')
+        self.assertEqual(r.status_code, 302)
+        self.assertIn('/accounts/login/', r.url)
+
+    def test_ruta_institut_ya_no_existe(self):
+        self.client.force_login(self.secretario)
+        self.assertEqual(self.client.get('/institut/').status_code, 404)
+
+
+class ModalidadVaciaTest(TestCase):
+    """Issue #310: una inscripción sin modalidad cargada muestra un guion, no 'None'."""
+
+    CELDA_USER = '<td class="px-5 py-3">{}</td>'
+    CELDA_ADM = 'text-tinta-700">{}</span>'
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.carrera = Carrera.objects.create(nombre_carrera='Tecnicatura Modalidad')
+        cls.materia = Materia.objects.create(
+            nombre_materia='Matemática', carrera=cls.carrera, anio=1)
+        cls.alumno = crear_usuario('alu_modalidad@test.com', 'Estudiante', 'Alumno Modalidad', 84)
+        cls.secretario = crear_usuario('sec_modalidad@test.com', 'Secretario', 'Sec Modalidad', 85)
+        cls.inscripcion = usuarios_materia.objects.create(
+            usuario=cls.alumno, materia=cls.materia, modalidad=None)
+
+    def test_mis_materias_sin_modalidad_muestra_guion(self):
+        self.client.force_login(self.alumno)
+        r = self.client.get(reverse('lista_materias_inscriptas_user'))
+        self.assertContains(r, self.CELDA_USER.format('—'))
+        self.assertNotContains(r, '>None<')
+
+    def test_lista_adm_sin_modalidad_muestra_guion(self):
+        self.client.force_login(self.secretario)
+        r = self.client.get(reverse('lista_materias_inscriptas_adm'))
+        self.assertContains(r, self.CELDA_ADM.format('—'))
+        self.assertNotContains(r, '>None<')
+
+    def test_modalidad_cargada_se_sigue_viendo(self):
+        self.inscripcion.modalidad = 'Libre'
+        self.inscripcion.save()
+        self.client.force_login(self.alumno)
+        self.assertContains(
+            self.client.get(reverse('lista_materias_inscriptas_user')), self.CELDA_USER.format('Libre'))
+        self.client.force_login(self.secretario)
+        self.assertContains(
+            self.client.get(reverse('lista_materias_inscriptas_adm')), self.CELDA_ADM.format('Libre'))
+
+
+class ListadosAdministracionPermisosTest(TestCase):
+    """Los listados de inscripciones y mesas usan los mismos permisos que sus APIs (#311)."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.estudiante = crear_usuario('est_listados@test.com', 'Estudiante', 'Est Listados', 86)
+        cls.profesor = crear_usuario('prof_listados@test.com', 'Profesor', 'Prof Listados', 87)
+        cls.preceptor = crear_usuario('prec_listados@test.com', 'Preceptor', 'Prec Listados', 88)
+
+    def test_estudiante_recibe_403_en_listado_de_inscripciones(self):
+        self.client.force_login(self.estudiante)
+        self.assertEqual(self.client.get('/inscripcion_finales_lista/').status_code, 403)
+
+    def test_estudiante_recibe_403_en_listado_de_mesas(self):
+        self.client.force_login(self.estudiante)
+        self.assertEqual(self.client.get('/mesas_lista/').status_code, 403)
+
+    def test_profesor_no_ve_listado_de_inscripciones(self):
+        self.client.force_login(self.profesor)
+        self.assertEqual(self.client.get('/inscripcion_finales_lista/').status_code, 403)
+
+    def test_profesor_sigue_viendo_listado_de_mesas(self):
+        self.client.force_login(self.profesor)
+        self.assertEqual(self.client.get('/mesas_lista/').status_code, 200)
+
+    def test_preceptor_ve_los_dos_listados(self):
+        self.client.force_login(self.preceptor)
+        self.assertEqual(self.client.get('/inscripcion_finales_lista/').status_code, 200)
+        self.assertEqual(self.client.get('/mesas_lista/').status_code, 200)
+
+    def test_favicon_redirige_al_logo(self):
+        r = self.client.get('/favicon.ico')
+        self.assertEqual(r.status_code, 302)
+        self.assertTrue(r['Location'].endswith('Logo_i210_fondo_trans.png'))
