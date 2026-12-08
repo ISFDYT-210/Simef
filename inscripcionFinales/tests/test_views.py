@@ -1850,3 +1850,39 @@ class ModalidadVaciaTest(TestCase):
         self.client.force_login(self.secretario)
         self.assertContains(
             self.client.get(reverse('lista_materias_inscriptas_adm')), self.CELDA_ADM.format('Libre'))
+
+
+class ListadosAdministracionPermisosTest(TestCase):
+    """Los listados de inscripciones y mesas usan los mismos permisos que sus APIs (#311)."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.estudiante = crear_usuario('est_listados@test.com', 'Estudiante', 'Est Listados', 86)
+        cls.profesor = crear_usuario('prof_listados@test.com', 'Profesor', 'Prof Listados', 87)
+        cls.preceptor = crear_usuario('prec_listados@test.com', 'Preceptor', 'Prec Listados', 88)
+
+    def test_estudiante_recibe_403_en_listado_de_inscripciones(self):
+        self.client.force_login(self.estudiante)
+        self.assertEqual(self.client.get('/inscripcion_finales_lista/').status_code, 403)
+
+    def test_estudiante_recibe_403_en_listado_de_mesas(self):
+        self.client.force_login(self.estudiante)
+        self.assertEqual(self.client.get('/mesas_lista/').status_code, 403)
+
+    def test_profesor_no_ve_listado_de_inscripciones(self):
+        self.client.force_login(self.profesor)
+        self.assertEqual(self.client.get('/inscripcion_finales_lista/').status_code, 403)
+
+    def test_profesor_sigue_viendo_listado_de_mesas(self):
+        self.client.force_login(self.profesor)
+        self.assertEqual(self.client.get('/mesas_lista/').status_code, 200)
+
+    def test_preceptor_ve_los_dos_listados(self):
+        self.client.force_login(self.preceptor)
+        self.assertEqual(self.client.get('/inscripcion_finales_lista/').status_code, 200)
+        self.assertEqual(self.client.get('/mesas_lista/').status_code, 200)
+
+    def test_favicon_redirige_al_logo(self):
+        r = self.client.get('/favicon.ico')
+        self.assertEqual(r.status_code, 301)
+        self.assertTrue(r['Location'].endswith('Logo_i210_fondo_trans.png'))

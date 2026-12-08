@@ -519,8 +519,10 @@ def _pagina_json(queryset, request, armar_fila, por_pagina=10):
     })
 
 
-class listInscripcion(TemplateView):
+class listInscripcion(CapacidadRequeridaMixin, TemplateView):
     """Solo sirve el HTML; las filas las pide el navegador a api_lista_inscripciones."""
+    # Mismo criterio que la API: puede_administrar() (#311)
+    capacidades_requeridas = ('gestionar_mesas',)
     template_name = 'registration/list_inscripcion.html'
 
 
@@ -537,8 +539,10 @@ def api_lista_inscripciones(request):
     })
 
 
-class listMesa(TemplateView):
+class listMesa(CapacidadRequeridaMixin, TemplateView):
     """Solo sirve el HTML; las filas las pide el navegador a api_lista_mesas."""
+    # Mismo criterio que la API: gestiona mesas o es Profesor (#311)
+    capacidades_requeridas = ('gestionar_mesas', 'cargar_notas')
     template_name = 'registration/mesas_finales_lista.html'
 
 
