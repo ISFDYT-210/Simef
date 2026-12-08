@@ -16,6 +16,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection
 from django.test import TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
+from django.urls import reverse
 from django.utils import timezone
 
 from inscripcionFinales.models import (
@@ -1810,3 +1811,42 @@ class CrearCarreraPermisosTest(TestCase):
     def test_ruta_institut_ya_no_existe(self):
         self.client.force_login(self.secretario)
         self.assertEqual(self.client.get('/institut/').status_code, 404)
+
+
+class ModalidadVaciaTest(TestCase):
+    """Issue #310: una inscripción sin modalidad cargada muestra un guion, no 'None'."""
+
+    CELDA_USER = '<td class="px-5 py-3">{}</td>'
+    CELDA_ADM = 'text-tinta-700">{}</span>'
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.carrera = Carrera.objects.create(nombre_carrera='Tecnicatura Modalidad')
+        cls.materia = Materia.objects.create(
+            nombre_materia='Matemática', carrera=cls.carrera, anio=1)
+        cls.alumno = crear_usuario('alu_modalidad@test.com', 'Estudiante', 'Alumno Modalidad', 84)
+        cls.secretario = crear_usuario('sec_modalidad@test.com', 'Secretario', 'Sec Modalidad', 85)
+        cls.inscripcion = usuarios_materia.objects.create(
+            usuario=cls.alumno, materia=cls.materia, modalidad=None)
+
+    def test_mis_materias_sin_modalidad_muestra_guion(self):
+        self.client.force_login(self.alumno)
+        r = self.client.get(reverse('lista_materias_inscriptas_user'))
+        self.assertContains(r, self.CELDA_USER.format('—'))
+        self.assertNotContains(r, '>None<')
+
+    def test_lista_adm_sin_modalidad_muestra_guion(self):
+        self.client.force_login(self.secretario)
+        r = self.client.get(reverse('lista_materias_inscriptas_adm'))
+        self.assertContains(r, self.CELDA_ADM.format('—'))
+        self.assertNotContains(r, '>None<')
+
+    def test_modalidad_cargada_se_sigue_viendo(self):
+        self.inscripcion.modalidad = 'Libre'
+        self.inscripcion.save()
+        self.client.force_login(self.alumno)
+        self.assertContains(
+            self.client.get(reverse('lista_materias_inscriptas_user')), self.CELDA_USER.format('Libre'))
+        self.client.force_login(self.secretario)
+        self.assertContains(
+            self.client.get(reverse('lista_materias_inscriptas_adm')), self.CELDA_ADM.format('Libre'))
