@@ -2003,7 +2003,7 @@ def cargar_nota_final(request, inscripcion_id):
         return render(request, '403_forbidden.html', status=403)
 
     if request.method == 'POST':
-       form = NotaFinalForm(request.POST, es_correccion=es_correccion)
+       form = NotaFinalForm(request.POST, es_correccion=es_correccion, fecha_llamado=mesa.llamado)
        if form.is_valid():
             nota_final = form.cleaned_data['nota_final']
             ausente = form.cleaned_data['ausente']
@@ -2061,7 +2061,8 @@ def cargar_nota_final(request, inscripcion_id):
             return redirect('/listaFinalesAdm')  # Ajusta esto a tu URL de redirección
     else:
         form = NotaFinalForm(
-            initial={'numero_acta': mesa.numero_acta, 'folio': mesa.folio}, es_correccion=es_correccion
+            initial={'numero_acta': mesa.numero_acta, 'folio': mesa.folio}, es_correccion=es_correccion,
+            fecha_llamado=mesa.llamado,
         )
 
     context = {
@@ -2070,6 +2071,7 @@ def cargar_nota_final(request, inscripcion_id):
         'usuario_materia': usuario_materia,
         'mesa': mesa,
         'es_correccion': es_correccion,
+        'mesa_futura': mesa.llamado > timezone.now(),
     }
     return render(request, 'finales/cargar_nota.html', context)
 

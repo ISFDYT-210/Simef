@@ -1072,6 +1072,49 @@ class CargarNotaFinalTest(TestCase):
         respuesta = self.client.post(self.url, {'nota_final': '10'})
         self.assertEqual(respuesta.status_code, 403)
 
+    # #308: el resultado sale del acta firmada, así que no puede cargarse antes del examen.
+    def _mesa_futura(self, **inscripcion):
+        mesa = MesaFinal.objects.create(materia=self.materia, llamado=timezone.now() + timedelta(days=20))
+        insc = InscripcionFinal.objects.create(usuario=self.estudiante, llamado=mesa, **inscripcion)
+        return mesa, insc, f'/cargar_nota_final/{insc.id}/'
+
+    def test_no_carga_nota_en_una_mesa_que_todavia_no_se_tomo(self):
+        mesa, insc, url = self._mesa_futura(aprobada=None)
+        respuesta = self.client.post(url, {'nota_final': '7', 'numero_acta': '9', 'folio': '1'})
+        self.assertEqual(respuesta.status_code, 200)
+        self.assertContains(respuesta, 'todavía no se tomó')
+        insc.refresh_from_db()
+        mesa.refresh_from_db()
+        self.usuario_materia.refresh_from_db()
+        self.assertIsNone(insc.nota)
+        self.assertIsNone(insc.aprobada)
+        self.assertIsNone(self.usuario_materia.nota_final)
+        self.assertEqual(mesa.numero_acta, '')  # tampoco toca los datos de cierre
+
+    def test_no_marca_ausente_en_una_mesa_que_todavia_no_se_tomo(self):
+        _, insc, url = self._mesa_futura(aprobada=None)
+        self.client.post(url, {'ausente': 'on'})
+        insc.refresh_from_db()
+        self.assertFalse(insc.ausente)
+
+    def test_tampoco_corrige_en_una_mesa_futura(self):
+        directivo = crear_usuario('dir_nota@test.com', 'Directivo', 'Directora', 72)
+        self.client.force_login(directivo)
+        _, insc, url = self._mesa_futura(aprobada=True, nota=6)
+        self.client.post(url, {'nota_final': '8', 'motivo_correccion': 'Error de tipeo'})
+        insc.refresh_from_db()
+        self.assertEqual(insc.nota, 6)
+
+    def test_la_pantalla_avisa_y_deshabilita_el_boton_en_una_mesa_futura(self):
+        _, _, url = self._mesa_futura(aprobada=None)
+        respuesta = self.client.get(url)
+        self.assertContains(respuesta, 'Esta mesa todavía no se tomó')
+        self.assertContains(respuesta, 'type="submit" disabled')
+        # En una mesa pasada no hay aviso y el botón está habilitado
+        respuesta = self.client.get(self.url)
+        self.assertNotContains(respuesta, 'Esta mesa todavía no se tomó')
+        self.assertNotContains(respuesta, 'type="submit" disabled')
+
 
 class CorreccionNotaFinalTest(TestCase):
     """
