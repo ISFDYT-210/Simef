@@ -20,8 +20,8 @@ from django.urls import reverse
 from django.utils import timezone
 
 from inscripcionFinales.models import (
-    Carrera, EstadoCursada, InscripcionFinal, Instituto, Materia, MateriaCorrelativa, MesaFinal, RegistroAuditoria,
-    TribunalMesa, Usuario, usuarios_materia,
+    Carrera, EstadoCursada, InscripcionFinal, Instituto, IntentoRecuperacion, Materia, MateriaCorrelativa, MesaFinal,
+    RegistroAuditoria, TribunalMesa, Usuario, usuarios_materia,
 )
 
 
@@ -1925,3 +1925,80 @@ class ListadosAdministracionPermisosTest(TestCase):
         r = self.client.get('/favicon.ico')
         self.assertEqual(r.status_code, 302)
         self.assertTrue(r['Location'].endswith('Logo_i210_fondo_trans.png'))
+
+
+@override_settings(RECUPERAR_PASSWORD_LIMITE=3, RECUPERAR_PASSWORD_VENTANA_MINUTOS=15)
+class RecuperarPasswordLimiteTest(TestCase):
+    """
+    Desde la #283 "Recuperar contraseña" avisa si un DNI tiene cuenta. El límite
+    de pedidos por IP (#294) evita que se recorran DNIs uno tras otro. Se guarda
+    en la base porque Vercel corre varias instancias.
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        crear_usuario('limite@test.com', 'Estudiante', 'Con Email', 80)
+
+    def pedir(self, dni='000000', ip='10.0.0.1', **extra):
+        return self.client.post('/recuperar_pass/', {'dni': dni}, REMOTE_ADDR=ip, **extra)
+
+    def test_dentro_del_limite_responde_normal(self):
+        for _ in range(3):
+            respuesta = self.pedir()
+        self.assertEqual(respuesta.status_code, 200)
+        self.assertContains(respuesta, 'No hay ninguna cuenta con ese DNI')
+
+    def test_pasado_el_limite_muestra_un_mensaje_y_no_revela_el_dni(self):
+        for _ in range(3):
+            self.pedir()
+        respuesta = self.pedir()
+        self.assertEqual(respuesta.status_code, 429)
+        self.assertContains(respuesta, 'Hiciste muchos pedidos seguidos', status_code=429)
+        self.assertNotContains(respuesta, 'No hay ninguna cuenta con ese DNI', status_code=429)
+
+    def test_pasado_el_limite_no_manda_el_correo(self):
+        for _ in range(3):
+            self.pedir()
+        self.pedir(dni='80')
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_el_limite_es_por_ip(self):
+        for _ in range(3):
+            self.pedir(ip='10.0.0.1')
+        respuesta = self.pedir(ip='10.0.0.2')
+        self.assertEqual(respuesta.status_code, 200)
+
+    def test_los_pedidos_viejos_no_cuentan(self):
+        for _ in range(3):
+            self.pedir()
+        IntentoRecuperacion.objects.update(creado=timezone.now() - timedelta(minutes=16))
+        respuesta = self.pedir()
+        self.assertEqual(respuesta.status_code, 200)
+
+    def test_abrir_la_pantalla_no_cuenta(self):
+        for _ in range(5):
+            self.client.get('/recuperar_pass/', REMOTE_ADDR='10.0.0.1')
+        self.assertEqual(self.pedir().status_code, 200)
+
+    def test_queda_registrado_en_el_log(self):
+        for _ in range(3):
+            self.pedir()
+        with self.assertLogs('inscripcionFinales.views', level='WARNING') as log:
+            self.pedir()
+        self.assertIn('recuperar contraseña', log.output[0].lower())
+
+    @override_settings(CONFIAR_EN_IP_DEL_PROXY=True)
+    def test_detras_del_proxy_usa_la_ip_que_informa(self):
+        for _ in range(3):
+            self.pedir(ip='127.0.0.1', HTTP_X_REAL_IP='200.1.1.1')
+        bloqueado = self.pedir(ip='127.0.0.1', HTTP_X_REAL_IP='200.1.1.1')
+        otro = self.pedir(ip='127.0.0.1', HTTP_X_REAL_IP='200.1.1.2')
+        self.assertEqual(bloqueado.status_code, 429)
+        self.assertEqual(otro.status_code, 200)
+
+    def test_sin_proxy_ignora_la_cabecera(self):
+        for _ in range(3):
+            self.pedir(HTTP_X_REAL_IP='200.1.1.1')
+        # Cambiar la cabecera no sirve para esquivar el límite
+        respuesta = self.pedir(HTTP_X_REAL_IP='200.1.1.9')
+        self.assertEqual(respuesta.status_code, 429)
