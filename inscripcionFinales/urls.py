@@ -21,8 +21,9 @@ urlpatterns = [
     path('accounts/password_change/', login_required(RedirectView.as_view(url='/change_password/'))),
     path('accounts/password_change/done/', login_required(RedirectView.as_view(url='/change_password_done/'))),
     path("accounts/", include("django.contrib.auth.urls")),
-    # Los navegadores piden /favicon.ico aunque la página declare otro ícono (#311)
-    path('favicon.ico', RedirectView.as_view(url='/static/imagenes/Logo_i210_fondo_trans.png', permanent=True)),
+    # Los navegadores piden /favicon.ico aunque la página declare otro ícono (#311).
+    # Redirección temporal: un 301 queda cacheado en el navegador para siempre.
+    path('favicon.ico', RedirectView.as_view(url='/static/imagenes/Logo_i210_fondo_trans.png', permanent=False)),
     path("recuperar_pass/", recuperar_password, name='recuperar_password'),
     path("create_user/",login_required(registerView.as_view(template_name= 'registration/register.html')), name='register'),
     path("career/", login_required(carreraView.as_view(template_name= 'carrera.html')), name='carrera'),

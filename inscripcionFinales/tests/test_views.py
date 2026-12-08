@@ -950,6 +950,45 @@ class InscribirFinalReinscripcionTest(TestCase):
         self.assertIn('oportunidades', respuesta['message'])
         self.assertFalse(InscripcionFinal.objects.filter(usuario=self.alumno, llamado=mesa_nueva).exists())
 
+    def test_un_ausente_viejo_sin_aprobada_no_cuenta_como_inscripcion_abierta(self):
+        """#309: filas viejas con ausente=True y aprobada NULL ya tienen resultado."""
+        mesa_pasada = MesaFinal.objects.create(
+            materia=self.materia, llamado=timezone.now() - timedelta(days=30), inscripcionAbierta=False)
+        InscripcionFinal.objects.create(
+            usuario=self.alumno, llamado=mesa_pasada, ausente=True, aprobada=None, nota=None)
+        mesa_nueva = self.mesa_abierta()
+
+        respuesta = self.client.post('/inscribir_final/', {'usuario': self.alumno.id, 'llamado': mesa_nueva.id}).json()
+
+        self.assertEqual(respuesta['status'], 'success')
+        self.assertTrue(InscripcionFinal.objects.filter(usuario=self.alumno, llamado=mesa_nueva).exists())
+
+
+class ListaFinalesInscriptosUserTest(TestCase):
+    """Mis finales inscriptos (/listaFinalesEst/) muestra solo lo que sigue sin resultado (#309)."""
+
+    @classmethod
+    def setUpTestData(cls):
+        carrera = Carrera.objects.create(nombre_carrera='Tecnicatura')
+        cls.materia = Materia.objects.create(nombre_materia='Didáctica', carrera=carrera, anio=2)
+        cls.alumno = crear_usuario('alu_mis_finales@test.com', 'Estudiante', 'Alumno', 82)
+        cls.alumno.carrera.add(carrera)
+
+    def test_un_ausente_viejo_no_aparece_y_una_pendiente_si(self):
+        mesa_pasada = MesaFinal.objects.create(
+            materia=self.materia, llamado=timezone.now() - timedelta(days=30), inscripcionAbierta=False)
+        ausente_viejo = InscripcionFinal.objects.create(
+            usuario=self.alumno, llamado=mesa_pasada, ausente=True, aprobada=None, nota=None)
+        mesa_nueva = MesaFinal.objects.create(
+            materia=self.materia, llamado=timezone.now() + timedelta(days=5), inscripcionAbierta=True)
+        pendiente = InscripcionFinal.objects.create(usuario=self.alumno, llamado=mesa_nueva)
+
+        self.client.force_login(self.alumno)
+        finales = list(self.client.get('/listaFinalesEst/').context['finales'])
+
+        self.assertIn(pendiente, finales)
+        self.assertNotIn(ausente_viejo, finales)
+
 
 class InscripcionMesaFormValidaReglasTest(TestCase):
     """
@@ -1884,5 +1923,5 @@ class ListadosAdministracionPermisosTest(TestCase):
 
     def test_favicon_redirige_al_logo(self):
         r = self.client.get('/favicon.ico')
-        self.assertEqual(r.status_code, 301)
+        self.assertEqual(r.status_code, 302)
         self.assertTrue(r['Location'].endswith('Logo_i210_fondo_trans.png'))

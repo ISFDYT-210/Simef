@@ -693,9 +693,9 @@ def lista_finales_user(request):
 
 def lista_finales_inscriptos_user(request):
     usuario = request.user.id
-    finales_inscriptos = InscripcionFinal.objects.de_alta().filter(
+    # #309: un Ausente viejo con aprobada NULL ya tiene resultado, no es inscripción vigente.
+    finales_inscriptos = InscripcionFinal.objects.de_alta().sin_resultado().filter(
         usuario_id=usuario,
-        aprobada=None
     )
     return render(request, 'finales/lista_finales_inscriptos_user.html', {'finales': finales_inscriptos})
 
@@ -2233,10 +2233,10 @@ def inscribir_final(request):
         # todavía) a otra mesa de esta materia. Una vez cargado el resultado
         # (nota o ausente) deja de contar acá: si le quedan oportunidades,
         # puede volver a anotarse (ver validar_inscripcion_final más abajo).
-        if InscripcionFinal.objects.de_alta().filter(
+        # #309: mismo criterio que finales_con_requisitos (un Ausente no cuenta como abierta).
+        if InscripcionFinal.objects.de_alta().sin_resultado().filter(
             usuario=usuario,
             llamado__materia=mesa_final.materia,
-            aprobada__isnull=True,
         ).exists():
             return JsonResponse({
                 'status': 'error',
