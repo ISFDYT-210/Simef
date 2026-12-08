@@ -1,4 +1,5 @@
 import logging
+import ipaddress
 import re
 import unicodedata
 from collections import defaultdict
@@ -13,7 +14,7 @@ from django.contrib.auth import *
 from django.contrib import messages
 from django.db.models import Q,Prefetch,OuterRef,F,Count
 from django import forms
-from datetime import datetime   
+from datetime import datetime, timedelta
 from django.http import Http404, HttpResponse, JsonResponse, HttpResponseRedirect
 import csv
 from django.contrib.auth.models import User
@@ -2737,6 +2738,24 @@ def enmascarar_email(email):
 MOTIVO_PRECEPTORIA = 'Pedí el blanqueo de la contraseña en Preceptoría o Secretaría.'
 
 
+def _ip_cliente(request):
+    """IP de quien hace el pedido. Detrás del proxy de Vercel, la que informa él."""
+    if settings.CONFIAR_EN_IP_DEL_PROXY:
+        ip = (request.META.get('HTTP_X_REAL_IP') or '').strip()
+        try:
+            return str(ipaddress.ip_address(ip))
+        except ValueError:
+            pass
+    return request.META.get('REMOTE_ADDR') or '0.0.0.0'
+
+
+def _limite_recuperacion_superado(ip):
+    """True si esta IP ya hizo el máximo de pedidos permitidos en la ventana (#294)."""
+    desde = timezone.now() - timedelta(minutes=settings.RECUPERAR_PASSWORD_VENTANA_MINUTOS)
+    IntentoRecuperacion.objects.filter(creado__lt=desde).delete()
+    return IntentoRecuperacion.objects.filter(ip=ip).count() >= settings.RECUPERAR_PASSWORD_LIMITE
+
+
 def recuperar_password(request):
     """
     El login es por DNI (no por email, ver CustomLoginView), así que acá
@@ -2752,6 +2771,14 @@ def recuperar_password(request):
     """
     if request.method != 'POST':
         return render(request, 'registration/recuperar_pass.html')
+
+    ip = _ip_cliente(request)
+    if _limite_recuperacion_superado(ip):
+        logger.warning('Recuperar contraseña: la IP %s pasó el límite de pedidos.', ip)
+        error = (f'Hiciste muchos pedidos seguidos. Esperá {settings.RECUPERAR_PASSWORD_VENTANA_MINUTOS} '
+                 f'minutos y probá de nuevo, o pedí el blanqueo de la contraseña en Preceptoría o Secretaría.')
+        return render(request, 'registration/recuperar_pass.html', {'error': error}, status=429)
+    IntentoRecuperacion.objects.create(ip=ip)
 
     # Se acepta con puntos o espacios: "30.111.222" es el mismo DNI
     dni = re.sub(r'[\s.]', '', request.POST.get('dni') or '')

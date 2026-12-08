@@ -645,6 +645,19 @@ class InscripcionFinalQuerySet(BajaLogicaQuerySet):
         return self.filter(nota__isnull=True, aprobada__isnull=True, ausente=False)
 
 
+class IntentoRecuperacion(models.Model):
+    """Un pedido de "Recuperar contraseña", para el límite por IP (#294).
+
+    Solo se guardan los de la ventana del límite: los más viejos se borran en
+    cada pedido nuevo (ver recuperar_password).
+    """
+    ip = models.GenericIPAddressField()
+    creado = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        indexes = [models.Index(fields=['ip', 'creado'])]
+
+
 class InscripcionFinal(models.Model):
     usuario = models.ForeignKey('Usuario', on_delete=models.PROTECT, blank=False, null=False)  # 'Usuario' con mayúscula
     llamado = models.ForeignKey('MesaFinal', on_delete=models.PROTECT, blank=False, null=False)
