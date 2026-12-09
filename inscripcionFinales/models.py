@@ -48,6 +48,13 @@ CAPACIDADES_POR_ROL = {
     'Estudiante': {'inscribirse'},
 }
 
+# Qué cuentas gestiona cada rol (editar, blanquear, dar de alta o de baja):
+# El Directivo, todas; el Secretario, las de abajo; el resto, ninguna.
+ROLES_QUE_GESTIONA = {
+    'Directivo':  {'Directivo', 'Secretario', 'Preceptor', 'Profesor', 'Estudiante'},
+    'Secretario': {'Preceptor', 'Profesor', 'Estudiante'},
+}
+
 
 class UsuarioManager(BaseUserManager):
 
@@ -157,6 +164,17 @@ class Usuario(AbstractBaseUser, PermissionsMixin):
 
     def puede_gestionar_usuarios(self):
         return self.tiene_capacidad('gestionar_usuarios')
+
+    def roles_que_puede_gestionar(self):
+        if self.is_superuser:
+            return {rol for rol, _ in self.ROL_CHOICES}
+        return set(ROLES_QUE_GESTIONA.get(self.rol, set()))
+
+    def puede_gestionar_a(self, otro):
+        """La cuenta propia no: se edita como perfil, sin rol."""
+        if otro.pk == self.pk or (otro.is_superuser and not self.is_superuser):
+            return False
+        return otro.rol in self.roles_que_puede_gestionar()
 
     def puede_gestionar_materias(self):
         return self.tiene_capacidad('gestionar_materias')
