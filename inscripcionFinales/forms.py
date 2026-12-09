@@ -7,7 +7,7 @@ from django.http import HttpResponse
 from django import forms
 from django.db.models import Q
 from django.forms import DateInput
-from django.contrib.auth.forms import UserCreationForm
+from django.contrib.auth.forms import SetPasswordForm, UserCreationForm
 from django.core.validators import RegexValidator
 #from django.forms import ModelForm, CustomPasswordChangeForm
 from .models import *
@@ -724,3 +724,14 @@ class ArchivoForm(forms.Form):
             raise forms.ValidationError('Solo se permiten archivos CSV.')
         
         return file
+
+class ElegirPasswordForm(SetPasswordForm):
+    """Contraseña nueva desde el link del correo (#302).
+
+    La traducción de Django dice "no coinciden entre si" (sin tilde y de
+    usted); el sistema habla de vos.
+    """
+    error_messages = {
+        **SetPasswordForm.error_messages,
+        'password_mismatch': 'Las dos contraseñas no coinciden.',
+    }
