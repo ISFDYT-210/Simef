@@ -367,9 +367,13 @@ LOGGING = {
     'disable_existing_loggers': False,
     'handlers': {
         'consola': {'class': 'logging.StreamHandler'},
+        'nulo': {'class': 'logging.NullHandler'},
     },
     'loggers': {
         'django': {'handlers': ['consola'], 'level': 'INFO' if DEBUG else 'WARNING'},
         'inscripcionFinales': {'handlers': ['consola'], 'level': 'INFO'},
+        # Host fuera de ALLOWED_HOSTS (p. ej. la URL interna del deploy): Django ya
+        # responde 400; el traceback solo ensucia Vercel → Logs.
+        'django.security.DisallowedHost': {'handlers': ['nulo'], 'propagate': False},
     },
 }
