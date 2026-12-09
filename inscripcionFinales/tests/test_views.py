@@ -2002,3 +2002,60 @@ class RecuperarPasswordLimiteTest(TestCase):
         # Cambiar la cabecera no sirve para esquivar el límite
         respuesta = self.pedir(HTTP_X_REAL_IP='200.1.1.9')
         self.assertEqual(respuesta.status_code, 429)
+
+
+class RestablecerPasswordPantallasTest(TestCase):
+    """
+    Pantallas del link del correo de recuperar contraseña (#302): elegir la
+    contraseña nueva, enlace vencido y éxito. Mismo diseño y trato ("vos") que
+    el resto del sistema.
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.usuario = crear_usuario('restablecer@test.com', 'Estudiante', 'Con Link', 90)
+
+    def abrir_link(self):
+        from django.contrib.auth.tokens import default_token_generator
+        from django.utils.encoding import force_bytes
+        from django.utils.http import urlsafe_base64_encode
+        uid = urlsafe_base64_encode(force_bytes(self.usuario.pk))
+        token = default_token_generator.make_token(self.usuario)
+        # Django cambia el token por "set-password" y lo guarda en la sesión
+        return self.client.get(f'/reset/{uid}/{token}/', follow=True)
+
+    def test_los_campos_tienen_rotulo_asociado(self):
+        respuesta = self.abrir_link()
+        self.assertContains(respuesta, '<label for="id_new_password1"')
+        self.assertContains(respuesta, '<label for="id_new_password2"')
+
+    def test_muestra_los_requisitos_de_la_contrasena(self):
+        self.assertContains(self.abrir_link(), 'Mínimo 8 caracteres')
+
+    def test_los_dos_campos_tienen_boton_para_mostrar_la_contrasena(self):
+        self.assertContains(self.abrir_link(), 'Mostrar contraseña', count=2)
+
+    def test_contrasenas_distintas_avisa_en_el_campo_con_vos(self):
+        url = self.abrir_link().redirect_chain[-1][0]
+        respuesta = self.client.post(url, {'new_password1': 'Clave-nueva-123', 'new_password2': 'Clave-nueva-124'})
+        self.assertContains(respuesta, 'Las dos contraseñas no coinciden.')
+        self.assertNotContains(respuesta, 'entre si')
+
+    def test_contrasena_valida_cambia_y_lleva_a_la_pantalla_de_exito(self):
+        url = self.abrir_link().redirect_chain[-1][0]
+        respuesta = self.client.post(url, {'new_password1': 'Clave-nueva-123', 'new_password2': 'Clave-nueva-123'})
+        self.assertRedirects(respuesta, '/reset/done/', fetch_redirect_response=False)
+        self.usuario.refresh_from_db()
+        self.assertTrue(self.usuario.check_password('Clave-nueva-123'))
+
+    def test_enlace_invalido_ofrece_pedir_uno_nuevo(self):
+        respuesta = self.client.get('/reset/MTIz/token-invalido/')
+        self.assertContains(respuesta, 'Pedir un enlace nuevo')
+        self.assertContains(respuesta, 'href="/recuperar_pass/"')
+        self.assertNotContains(respuesta, 'solicita')
+
+    def test_exito_tiene_boton_para_iniciar_sesion(self):
+        respuesta = self.client.get('/reset/done/')
+        self.assertContains(respuesta, 'Iniciar sesión')
+        self.assertContains(respuesta, 'href="/accounts/login/"')
+        self.assertNotContains(respuesta, 'Puedes')
