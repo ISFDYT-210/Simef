@@ -75,9 +75,12 @@
             <template x-for="usuario in filas" :key="usuario.id">
               <tr class="fila-usuario hover:bg-slate-50">
                 <td class="px-5 py-3">
-                  <input type="checkbox" name="usuarios_ids" :value="usuario.id"
-                         @change="sincronizar()"
-                         class="usuario-check h-4 w-4 rounded border-slate-300 text-celeste-600 focus:ring-celeste-500">
+                  {# Solo se ofrece gestionar a quien está por debajo; la regla real la aplican las vistas #}
+                  <template x-if="usuario.gestionable">
+                    <input type="checkbox" name="usuarios_ids" :value="usuario.id"
+                           @change="sincronizar()"
+                           class="usuario-check h-4 w-4 rounded border-slate-300 text-celeste-600 focus:ring-celeste-500">
+                  </template>
                 </td>
                 <td class="px-5 py-3 font-medium text-tinta-900" x-text="usuario.email || '—'"></td>
                 <td class="px-5 py-3" x-text="usuario.nombre_completo || '—'"></td>
@@ -87,16 +90,16 @@
                 </td>
                 <td class="px-5 py-3">
                   <div class="flex items-center justify-end gap-2">
-                    <a :href="'/show_user/' + usuario.id" title="Ver"
+                    <a x-show="usuario.gestionable" :href="'/show_user/' + usuario.id" title="Ver"
                        class="grid h-8 w-8 place-items-center rounded-lg bg-celeste-600 text-white hover:bg-celeste-500">
                       <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8"><path stroke-linecap="round" stroke-linejoin="round" d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/></svg>
                     </a>
-                    <a :href="'/edit_user/' + usuario.id" title="Editar"
+                    <a x-show="usuario.gestionable" :href="'/edit_user/' + usuario.id" title="Editar"
                        class="grid h-8 w-8 place-items-center rounded-lg bg-celeste-600 text-white hover:bg-celeste-500">
                       <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8"><path stroke-linecap="round" stroke-linejoin="round" d="M4 20h4L18.5 9.5a2.1 2.1 0 0 0-3-3L5 17v3Zm10.5-13 3 3"/></svg>
                     </a>
                     {% if request.user.es_directivo or request.user.es_secretario or request.user.is_superuser %}
-                    <a :href="'/blanquear_password/' + usuario.id + '/'" title="Blanquear contraseña"
+                    <a x-show="usuario.gestionable" :href="'/blanquear_password/' + usuario.id + '/'" title="Blanquear contraseña"
                        class="grid h-8 w-8 place-items-center rounded-lg bg-amber-500 text-white hover:bg-amber-600">
                       <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8"><path stroke-linecap="round" stroke-linejoin="round" d="M12 15v2m-6 4h12a2 2 0 0 0 2-2v-6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2Zm10-10V7a4 4 0 1 0-8 0v2"/></svg>
                     </a>

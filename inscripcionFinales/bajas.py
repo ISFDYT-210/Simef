@@ -87,6 +87,8 @@ def motivo_para_no_dar_de_baja(objeto, request=None):
                     'puede dar de baja.')
     if isinstance(objeto, Usuario) and request is not None and objeto.pk == request.user.pk:
         return 'No podés darte de baja a vos mismo.'
+    if isinstance(objeto, Usuario) and request is not None and not request.user.puede_gestionar_a(objeto):
+        return 'No podés gestionar esta cuenta.'
     return None
 
 

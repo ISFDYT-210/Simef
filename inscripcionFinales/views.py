@@ -128,7 +128,12 @@ class registerView(CapacidadRequeridaMixin, CreateView):
     capacidades_requeridas = ('gestionar_usuarios',)
     model = Usuario
     form_class = registri_user_form
-    
+
+    def get_form_kwargs(self):
+        kwargs = super().get_form_kwargs()
+        kwargs['roles_permitidos'] = self.request.user.roles_que_puede_gestionar()
+        return kwargs
+
     def form_valid(self, form):
         usuario_dni = form.cleaned_data.get('dni')
         password_generado = form.password_generado
@@ -153,17 +158,19 @@ class editUser(UpdateView):
     success_url = '/user_list/'  # Cambiar a lista de usuarios
     
     def dispatch(self, request, *args, **kwargs):
-        es_perfil_propio = str(request.user.pk) == str(kwargs.get('pk'))
-        if not es_perfil_propio and not request.user.tiene_capacidad('gestionar_usuarios'):
-            return render(request, '403_forbidden.html', status=403)
+        self.es_perfil_propio = str(request.user.pk) == str(kwargs.get('pk'))
+        if not self.es_perfil_propio:
+            # Solo se gestiona a quien está por debajo en el rango
+            objeto = get_object_or_404(Usuario, pk=kwargs.get('pk'))
+            if not (request.user.tiene_capacidad('gestionar_usuarios') and request.user.puede_gestionar_a(objeto)):
+                return render(request, '403_forbidden.html', status=403)
         return super().dispatch(request, *args, **kwargs)
-
-    def puede_editar_rol(self):
-        return self.request.user.is_superuser or self.request.user.es_directivo() or self.request.user.es_secretario()
 
     def get_form_kwargs(self):
         kwargs = super().get_form_kwargs()
-        kwargs['puede_editar_rol'] = self.puede_editar_rol()
+        # En el perfil propio no hay rol: nadie se cambia el rol a sí mismo
+        if not self.es_perfil_propio:
+            kwargs['roles_permitidos'] = self.request.user.roles_que_puede_gestionar()
         return kwargs
 
     def form_valid(self, form):
@@ -187,8 +194,9 @@ class editUser(UpdateView):
             return self.form_invalid(form)
 
         # El campo 'rol' es dinámico y no forma parte de Meta.fields, así que
-        # ModelForm no lo aplica solo: lo asignamos a mano si el usuario tiene permiso.
-        if self.puede_editar_rol() and 'rol' in form.cleaned_data:
+        # ModelForm no lo aplica solo. Solo existe si se edita a otro, y sus
+        # opciones (validadas por el form) son los roles que gestiona quien edita.
+        if 'rol' in form.cleaned_data:
             form.instance.rol = form.cleaned_data['rol']
 
         # Si todo está bien, guardar y mostrar mensaje de éxito
@@ -375,6 +383,8 @@ def reactivar(request, tipo, pk):
     if not request.user.tiene_capacidad(capacidad):
         return render(request, '403_forbidden.html', status=403)
     objeto = get_object_or_404(dados_de_baja(), pk=pk)
+    if isinstance(objeto, Usuario) and not request.user.puede_gestionar_a(objeto):
+        return render(request, '403_forbidden.html', status=403)
     try:
         bajas.reactivar(request, objeto)
     except bajas.BajaNoPermitida as error:
@@ -462,6 +472,7 @@ def api_lista_usuarios(request):
         'dni': u.dni,
         'rol': u.rol,
         'rol_display': u.get_rol_display(),
+        'gestionable': request.user.puede_gestionar_a(u),
     })
 
 
@@ -1025,12 +1036,13 @@ def _cargar_nota_de_fila(usuario, fila, carrera_obj, numero_fila, errores, reque
 
 @capacidad_requerida('gestionar_usuarios')
 def cargar_usuarios(request):
+    roles_permitidos = request.user.roles_que_puede_gestionar()
     if request.method == 'POST':
-        formulario = ArchivoForm(request.POST, request.FILES)
+        formulario = ArchivoForm(request.POST, request.FILES, roles_permitidos=roles_permitidos)
         
         if 'csv_file' not in request.FILES:
             messages.error(request, 'Por favor seleccione un archivo CSV.')
-            formulario = ArchivoForm()
+            formulario = ArchivoForm(roles_permitidos=roles_permitidos)
             return render(request, 'registration/cargar_usuarios.html', {'formulario': formulario})
         
         if formulario.is_valid():
@@ -1102,6 +1114,10 @@ def cargar_usuarios(request):
                                            f'Opciones: {", ".join(roles_validos)}')
                             docente_anterior = None
                             continue
+                        if rol not in roles_permitidos:
+                            errores.append(f'Fila {numero_fila}: no podés dar de alta usuarios con rol {rol}.')
+                            docente_anterior = None
+                            continue
 
                         # Planilla de docentes de la institución: una fila por
                         # materia, con el nombre (y a veces el DNI y el mail)
@@ -1150,6 +1166,10 @@ def cargar_usuarios(request):
                             duplicado_query |= Q(email=email)
                         usuario_existente = Usuario.objects.filter(duplicado_query).first()
                         if usuario_existente:
+                            if not request.user.puede_gestionar_a(usuario_existente):
+                                errores.append(f'Fila {numero_fila}: el DNI {dni} es de una cuenta que no '
+                                               'podés gestionar. No se cambió nada.')
+                                continue
                             if usuario_existente.dni not in dnis_vistos:
                                 usuarios_duplicados += 1
                                 dnis_vistos.add(usuario_existente.dni)
@@ -1457,7 +1477,7 @@ def cargar_usuarios(request):
             return render(request, 'registration/cargar_usuarios.html', {'formulario': formulario})
     
     else:
-        formulario = ArchivoForm()
+        formulario = ArchivoForm(roles_permitidos=roles_permitidos)
     
     return render(request, 'registration/cargar_usuarios.html', {'formulario': formulario})
 
@@ -2184,6 +2204,8 @@ def eliminar_usuarios(request):
 def blanquear_password(request, usuario_id):
     """Restablece la contraseña de un usuario a una generada al azar. Solo Directivo, Secretario o super admin."""
     usuario = get_object_or_404(Usuario, id=usuario_id)
+    if not request.user.puede_gestionar_a(usuario):
+        return render(request, '403_forbidden.html', status=403)
     if request.method == 'POST':
         password_nueva = generar_password_aleatoria()
         usuario.set_password(password_nueva)
