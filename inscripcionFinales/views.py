@@ -367,7 +367,12 @@ def lista_dados_de_baja(request):
     for tipo, (capacidad, dados_de_baja) in DADOS_DE_BAJA.items():
         if request.user.tiene_capacidad(capacidad):
             qs = dados_de_baja()
-            secciones[tipo] = {'filas': qs[:MAXIMO_POR_SECCION], 'total': qs.count()}
+            filas = list(qs[:MAXIMO_POR_SECCION])
+            if tipo == 'usuario':
+                # El botón Reactivar solo para las cuentas que se pueden gestionar
+                for usuario in filas:
+                    usuario.gestionable = request.user.puede_gestionar_a(usuario)
+            secciones[tipo] = {'filas': filas, 'total': qs.count()}
     if not secciones:
         return render(request, '403_forbidden.html', status=403)
     return render(request, 'registration/dados_de_baja.html', {
@@ -383,8 +388,6 @@ def reactivar(request, tipo, pk):
     if not request.user.tiene_capacidad(capacidad):
         return render(request, '403_forbidden.html', status=403)
     objeto = get_object_or_404(dados_de_baja(), pk=pk)
-    if isinstance(objeto, Usuario) and not request.user.puede_gestionar_a(objeto):
-        return render(request, '403_forbidden.html', status=403)
     try:
         bajas.reactivar(request, objeto)
     except bajas.BajaNoPermitida as error:
@@ -1109,7 +1112,7 @@ def cargar_usuarios(request):
                         texto_rol = (fila.get('Rol') or '').strip()
                         rol = carga_masiva.rol_canonico(texto_rol or rol_por_defecto)
                         if rol is None:
-                            roles_validos = [valor for valor, _ in Usuario.ROL_CHOICES]
+                            roles_validos = [valor for valor, _ in Usuario.ROL_CHOICES if valor in roles_permitidos]
                             errores.append(f'Fila {numero_fila}: Rol inválido ({texto_rol}). '
                                            f'Opciones: {", ".join(roles_validos)}')
                             docente_anterior = None

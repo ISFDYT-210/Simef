@@ -49,7 +49,7 @@ CAPACIDADES_POR_ROL = {
 }
 
 # Qué cuentas gestiona cada rol (editar, blanquear, dar de alta o de baja):
-# solo las que están por debajo. El Directivo, todas; el resto, ninguna.
+# El Directivo, todas; el Secretario, las de abajo; el resto, ninguna.
 ROLES_QUE_GESTIONA = {
     'Directivo':  {'Directivo', 'Secretario', 'Preceptor', 'Profesor', 'Estudiante'},
     'Secretario': {'Preceptor', 'Profesor', 'Estudiante'},
