@@ -87,11 +87,16 @@ def motivo_para_no_dar_de_baja(objeto, request=None):
                     'puede dar de baja.')
     if isinstance(objeto, Usuario) and request is not None and objeto.pk == request.user.pk:
         return 'No podés darte de baja a vos mismo.'
+    # Sin request no se sabe quién actúa: una cuenta no se da de baja a ciegas
+    if isinstance(objeto, Usuario) and (request is None or not request.user.puede_gestionar_a(objeto)):
+        return 'No podés gestionar esta cuenta.'
     return None
 
 
-def motivo_para_no_reactivar(objeto):
+def motivo_para_no_reactivar(objeto, request=None):
     """None si se puede reactivar; si no, el motivo para mostrar."""
+    if isinstance(objeto, Usuario) and (request is None or not request.user.puede_gestionar_a(objeto)):
+        return 'No podés gestionar esta cuenta.'
     if isinstance(objeto, MesaFinal):
         if not objeto.materia.activo:
             return f'La materia {objeto.materia} está dada de baja: reactivala primero.'
@@ -141,7 +146,7 @@ def dar_de_baja(request, objeto):
 
 @transaction.atomic
 def reactivar(request, objeto):
-    motivo = motivo_para_no_reactivar(objeto)
+    motivo = motivo_para_no_reactivar(objeto, request)
     if motivo:
         raise BajaNoPermitida(motivo)
     _marcar(objeto, de_alta=True)

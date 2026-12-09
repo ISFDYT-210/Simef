@@ -80,6 +80,11 @@ from django.conf import settings
 from django.template.loader import render_to_string
 from django.utils.html import strip_tags
 
+def _roles(permitidos):
+    """Las opciones de ROL_CHOICES que quien gestiona puede asignar."""
+    return [(rol, etiqueta) for rol, etiqueta in Usuario.ROL_CHOICES if rol in permitidos]
+
+
 class registri_user_form(UserCreationForm):
     email = forms.EmailField(required=False, label="Email")
     dni = forms.CharField(max_length=15, required=True, validators=[validador], label="DNI")
@@ -161,10 +166,13 @@ class registri_user_form(UserCreationForm):
             'rol', 'carrera', 'especialidad', 'cargo', 'area'
         ]
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, roles_permitidos=None, **kwargs):
         super().__init__(*args, **kwargs)
         # Contraseña aleatoria antes del primer login, salvo que el admin elija otra
         self.password_generado = generar_password_aleatoria()
+        # Solo se dan de alta cuentas de los roles que gestiona quien las crea
+        if roles_permitidos is not None:
+            self.fields['rol'].choices = _roles(roles_permitidos)
 
         # Estilo del selector de rol (para que se vea la caja)
         if 'rol' in self.fields:
@@ -307,10 +315,11 @@ class profile_students_form(forms.ModelForm):
         # null=True justamente para permitir varias cuentas sin email).
         return self.cleaned_data.get('email') or None
 
-    def __init__(self, *args, puede_editar_rol=False, **kwargs):
+    def __init__(self, *args, roles_permitidos=(), **kwargs):
         super().__init__(*args, **kwargs)
-        if puede_editar_rol:
-            self.fields['rol'] = forms.ChoiceField(choices=Usuario.ROL_CHOICES, label='Rol')
+        # Sin roles permitidos (perfil propio, o quien no gestiona usuarios) no hay campo rol
+        if roles_permitidos:
+            self.fields['rol'] = forms.ChoiceField(choices=_roles(roles_permitidos), label='Rol')
             if self.instance and self.instance.pk:
                 self.initial['rol'] = self.instance.rol
 
@@ -711,6 +720,11 @@ class ArchivoForm(forms.Form):
         label='Si una fila no trae la columna Rol, crear el usuario como',
         choices=Usuario.ROL_CHOICES, initial=Usuario.ESTUDIANTE, required=False,
     )
+
+    def __init__(self, *args, roles_permitidos=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        if roles_permitidos is not None:
+            self.fields['rol_por_defecto'].choices = _roles(roles_permitidos)
     
     def clean_csv_file(self):
         file = self.cleaned_data['csv_file']

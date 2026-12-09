@@ -9,11 +9,12 @@ La lista de rutas sale de las URLs registradas, así que una ruta nueva entra
 sola en el test: si se agrega sin login_required ni capacidad_requerida, este
 test falla hasta que se la proteja o se la sume a RUTAS_PUBLICAS con su motivo.
 """
+import logging
 import re
 import uuid
 
 from django.conf import settings
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import URLPattern, URLResolver, get_resolver
 from django.urls.resolvers import RoutePattern
 
@@ -123,3 +124,14 @@ class RutasSinSesionTest(TestCase):
         # apagado; ahora redirige a la recuperación por DNI.
         respuesta = self.client.get('/accounts/password_reset/')
         self.assertRedirects(respuesta, '/recuperar_pass/')
+
+
+class HostNoPermitidoTest(TestCase):
+
+    @override_settings(ALLOWED_HOSTS=['simef.test'])
+    def test_responde_400_sin_ensuciar_los_logs(self):
+        # Sin handler propio, Python lo imprime igual por logging.lastResort.
+        logger = logging.getLogger('django.security.DisallowedHost')
+        self.assertFalse(logger.propagate)
+        self.assertTrue(all(isinstance(h, logging.NullHandler) for h in logger.handlers) and logger.handlers)
+        self.assertEqual(self.client.get('/', HTTP_HOST='otro.vercel.app').status_code, 400)

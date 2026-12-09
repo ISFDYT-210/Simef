@@ -165,9 +165,11 @@
             <td class="px-5 py-3 text-slate-600">{{ usuario.dni }}</td>
             <td class="px-5 py-3 text-slate-600">{{ usuario.get_rol_display }}</td>
             <td class="px-5 py-3 text-right">
+              {% if usuario.gestionable %}
               <form method="post" action="{% url 'reactivar' 'usuario' usuario.pk %}">{% csrf_token %}
                 <button type="submit" class="rounded-lg bg-tinta-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-tinta-800">Reactivar</button>
               </form>
+              {% endif %}
             </td>
           </tr>
           {% endfor %}
