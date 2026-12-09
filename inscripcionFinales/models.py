@@ -2,6 +2,7 @@ import secrets
 import string
 from datetime import timedelta
 
+from django.contrib.auth.hashers import make_password
 from django.contrib.auth.models import AbstractBaseUser, BaseUserManager, PermissionsMixin
 from django.core.validators import RegexValidator
 from django.db import models
@@ -50,14 +51,15 @@ CAPACIDADES_POR_ROL = {
 
 class UsuarioManager(BaseUserManager):
 
-    def create_user(self, dni, password=None, **extra_fields):
+    def create_user(self, dni, password=None, hasher='default', **extra_fields):
+        """hasher: el de la carga masiva pasa el provisorio, que es más rápido (#291)."""
         if not dni:
             raise ValueError('Los usuarios deben tener un DNI')
         email = extra_fields.get('email')
         if email:
             extra_fields['email'] = self.normalize_email(email)
         user = self.model(dni=dni, **extra_fields)
-        user.set_password(password)
+        user.password = make_password(password, hasher=hasher)
         user.save(using=self._db)
         return user
 

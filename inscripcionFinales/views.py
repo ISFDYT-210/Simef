@@ -76,6 +76,7 @@ from .permissions import capacidad_requerida, rol_requerido, CapacidadRequeridaM
 from .audit import registrar_auditoria
 from . import bajas
 from . import carga_masiva
+from .hashers import HASHER_PROVISORIO
 
 logger = logging.getLogger(__name__)
 
@@ -1260,6 +1261,7 @@ def cargar_usuarios(request):
                                 dni=dni,
                                 username=username,
                                 password=password,
+                                hasher=HASHER_PROVISORIO,
                                 matricula=matricula,
                                 fecha_nac=fecha_nac,
                                 telefono_1=telefono_1,
@@ -1282,6 +1284,7 @@ def cargar_usuarios(request):
                                 dni=dni,
                                 username=username,
                                 password=password,
+                                hasher=HASHER_PROVISORIO,
                                 fecha_nac=fecha_nac,
                                 telefono_1=telefono_1,
                                 telefono_2=telefono_2,
@@ -1304,6 +1307,7 @@ def cargar_usuarios(request):
                                 dni=dni,
                                 username=username,
                                 password=password,
+                                hasher=HASHER_PROVISORIO,
                                 fecha_nac=fecha_nac,
                                 telefono_1=telefono_1,
                                 telefono_2=telefono_2,
@@ -1326,6 +1330,7 @@ def cargar_usuarios(request):
                                 dni=dni,
                                 username=username,
                                 password=password,
+                                hasher=HASHER_PROVISORIO,
                                 fecha_nac=fecha_nac,
                                 telefono_1=telefono_1,
                                 telefono_2=telefono_2,
@@ -1346,6 +1351,7 @@ def cargar_usuarios(request):
                                 dni=dni,
                                 username=username,
                                 password=password,
+                                hasher=HASHER_PROVISORIO,
                                 fecha_nac=fecha_nac,
                                 telefono_1=telefono_1,
                                 telefono_2=telefono_2,

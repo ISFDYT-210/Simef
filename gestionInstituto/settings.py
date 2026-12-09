@@ -238,6 +238,19 @@ else:
     }
 
 
+# Los de Django, más el liviano de las contraseñas provisorias de la carga
+# masiva (#291). El primero es el que se usa al guardar; los demás solo sirven
+# para verificar, y al entrar se pasa al primero.
+PASSWORD_HASHERS = [
+    'django.contrib.auth.hashers.PBKDF2PasswordHasher',
+    'django.contrib.auth.hashers.PBKDF2SHA1PasswordHasher',
+    'django.contrib.auth.hashers.Argon2PasswordHasher',
+    'django.contrib.auth.hashers.BCryptSHA256PasswordHasher',
+    'django.contrib.auth.hashers.ScryptPasswordHasher',
+    'inscripcionFinales.hashers.PBKDF2ProvisoriaHasher',
+]
+
+
 # Password validation
 # https://docs.djangoproject.com/en/3.2/ref/settings/#auth-password-validators
 
