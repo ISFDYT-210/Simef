@@ -6,7 +6,7 @@ Usuario.puede_gestionar_a). La cuenta propia se edita como perfil, sin rol.
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
 
-from inscripcionFinales.models import Carrera, Usuario
+from inscripcionFinales.models import Carrera, RegistroAuditoria, Usuario
 from inscripcionFinales.tests.test_views import crear_usuario
 
 
@@ -242,3 +242,31 @@ class ListaUsuariosTest(Escenario):
         self.assertFalse(filas[self.directivo.pk])
         self.assertFalse(filas[self.secretario.pk])
         self.assertTrue(filas[self.alumno.pk])
+
+
+class AuditoriaDeEdicionTest(Escenario):
+    """Cada edición de una cuenta queda en la auditoría, con lo que cambió."""
+
+    datos = EditarUsuarioTest.datos
+
+    def test_cambio_de_rol_queda_auditado(self):
+        self.client.force_login(self.directivo)
+        self.client.post(f'/edit_user/{self.alumno.pk}', self.datos(self.alumno, rol='Preceptor'))
+        registro = RegistroAuditoria.objects.get(modelo_afectado='Usuario', objeto_id=str(self.alumno.pk))
+        self.assertEqual(registro.accion, 'Editó la cuenta de Alumno')
+        self.assertEqual((registro.valor_anterior, registro.valor_nuevo), ('rol: Estudiante', 'rol: Preceptor'))
+        self.assertEqual(registro.usuario, self.directivo)
+
+    def test_cambio_de_email_en_el_perfil_propio_queda_auditado(self):
+        self.client.force_login(self.alumno)
+        self.client.post(f'/edit_user/{self.alumno.pk}', self.datos(self.alumno, email='nuevo@test.com'))
+        registro = RegistroAuditoria.objects.get(modelo_afectado='Usuario', objeto_id=str(self.alumno.pk))
+        self.assertEqual((registro.valor_anterior, registro.valor_nuevo),
+                         ('email: alu_rango@test.com', 'email: nuevo@test.com'))
+
+    def test_sin_cambios_en_esos_campos_no_registra(self):
+        self.client.force_login(self.directivo)
+        self.client.post(f'/edit_user/{self.alumno.pk}', self.datos(self.alumno, rol='Estudiante', ciudad='Lanús'))
+        self.alumno.refresh_from_db()
+        self.assertEqual(self.alumno.ciudad, 'Lanús')
+        self.assertFalse(RegistroAuditoria.objects.filter(modelo_afectado='Usuario').exists())
