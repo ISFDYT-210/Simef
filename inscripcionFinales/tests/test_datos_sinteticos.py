@@ -11,7 +11,7 @@ from django.core.management import CommandError, call_command
 from django.test import TestCase
 
 from inscripcionFinales.correlativas import intentos_consumidos, puede_cursar, puede_rendir
-from inscripcionFinales.models import EstadoCursada, Materia, MesaFinal, Usuario, usuarios_materia
+from inscripcionFinales.models import EstadoCursada, InscripcionFinal, Materia, MesaFinal, Usuario, usuarios_materia
 
 
 class DatosSinteticosTest(TestCase):
@@ -52,6 +52,11 @@ class DatosSinteticosTest(TestCase):
         puede, motivo = puede_rendir(self.estudiante('Diego Agotado').pk, self.prog1.pk)
         self.assertFalse(puede)
         self.assertIn('oportunidades', motivo)
+
+    def test_los_ausentes_se_guardan_desaprobados(self):
+        """#309: un Ausente se guarda con aprobada=False, como lo carga el acta."""
+        self.assertEqual(InscripcionFinal.objects.filter(ausente=True, aprobada__isnull=True).count(), 0)
+        self.assertTrue(InscripcionFinal.objects.filter(ausente=True, aprobada=False).exists())
 
     def test_elena_aprobo_y_puede_cursar_la_correlativa(self):
         elena = self.estudiante('Elena Avanzada')

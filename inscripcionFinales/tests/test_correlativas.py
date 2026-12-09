@@ -574,6 +574,22 @@ class FinalesConRequisitosTest(TestCase, EstudianteTestMixin):
         items = {i['mesa']: i for i in correlativas.finales_con_requisitos(alumno)}
         self.assertTrue(items[mesa_nueva]['disponible'])
 
+    def test_ausente_guardado_sin_aprobada_no_bloquea_otra_inscripcion(self):
+        """#309: un Ausente con aprobada NULL ya tiene resultado; no cuenta como inscripción abierta."""
+        alumno = self.estudiante(58)
+        alumno.carrera.add(self.carrera)
+        cursada = usuarios_materia.objects.get(usuario=alumno, materia=self.primero)
+        cursada.nota_cursada = 6
+        cursada.save()
+        mesa_pasada = self.mesa(self.primero, dias=-2)
+        InscripcionFinal.objects.create(
+            usuario=alumno, llamado=mesa_pasada, ausente=True, aprobada=None, nota=None,
+        )
+        mesa_nueva = self.mesa(self.primero, dias=10)
+        items = {i['mesa']: i for i in correlativas.finales_con_requisitos(alumno)}
+        self.assertNotEqual(items[mesa_nueva]['motivo'], "Ya estás inscripto en una mesa de esta materia")
+        self.assertTrue(items[mesa_nueva]['disponible'])
+
 
 class OportunidadesFinalTest(TestCase, EstudianteTestMixin):
     """Tope de MAX_OPORTUNIDADES_FINAL (4) intentos de final por materia."""

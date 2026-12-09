@@ -20,6 +20,19 @@
     </div>
   </div>
 
+  {% if mesa_futura %}
+  <div class="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
+    <p class="font-semibold">Esta mesa todavía no se tomó.</p>
+    <p class="mt-1">El examen es el {{ mesa.llamado|date:"d/m/Y H:i" }}. El resultado se carga después, con el acta firmada por el tribunal.</p>
+  </div>
+  {% endif %}
+
+  {% if form.non_field_errors %}
+  <div class="mt-4 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+    {% for error in form.non_field_errors %}<p>{{ error }}</p>{% endfor %}
+  </div>
+  {% endif %}
+
   {% if es_correccion %}
   <div class="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
     <p class="font-semibold">Esta mesa ya tiene un resultado cargado.</p>
@@ -100,7 +113,7 @@
     </div>
 
     <div class="flex flex-wrap items-center gap-2 border-t border-slate-200 px-6 py-4">
-      <button type="submit" class="rounded-lg bg-tinta-900 px-5 py-2 text-sm font-semibold text-white hover:bg-tinta-800">Guardar calificación</button>
+      <button type="submit" {% if mesa_futura %}disabled{% endif %} class="rounded-lg bg-tinta-900 px-5 py-2 text-sm font-semibold text-white hover:bg-tinta-800 disabled:opacity-50">Guardar calificación</button>
       <a href="/listaFinalesAdm/" class="rounded-lg border border-slate-300 px-5 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50">Volver a inscripciones</a>
     </div>
   </form>

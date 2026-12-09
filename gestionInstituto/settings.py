@@ -170,6 +170,18 @@ AXES_USERNAME_FORM_FIELD = 'username'
 AXES_RESET_ON_SUCCESS = True
 AXES_LOCKOUT_TEMPLATE = 'registration/bloqueado_por_intentos.html'
 
+# Límite de pedidos en "Recuperar contraseña" (#294). Desde la #283 la pantalla
+# avisa si un DNI tiene cuenta; sin límite se podrían recorrer DNIs uno tras
+# otro. Es por IP y generoso, porque muchos alumnos salen por la misma IP del
+# instituto. Se cuenta en la base (IntentoRecuperacion): Vercel corre varias
+# instancias y una caché en memoria no las ve a todas.
+RECUPERAR_PASSWORD_LIMITE = 15
+RECUPERAR_PASSWORD_VENTANA_MINUTOS = 15
+# En Vercel la IP real del cliente llega en X-Real-IP (Vercel la pone y pisa la
+# que mande el cliente). Fuera de Vercel esa cabecera se ignora, porque
+# cualquiera podría inventarla para esquivar el límite.
+CONFIAR_EN_IP_DEL_PROXY = bool(os.environ.get('VERCEL'))
+
 ROOT_URLCONF = 'gestionInstituto.urls'
 
 TEMPLATES = [
@@ -224,6 +236,19 @@ else:
             'NAME': BASE_DIR / 'db.sqlite3',
         }
     }
+
+
+# Los de Django, más el liviano de las contraseñas provisorias de la carga
+# masiva (#291). El primero es el que se usa al guardar; los demás solo sirven
+# para verificar, y al entrar se pasa al primero.
+PASSWORD_HASHERS = [
+    'django.contrib.auth.hashers.PBKDF2PasswordHasher',
+    'django.contrib.auth.hashers.PBKDF2SHA1PasswordHasher',
+    'django.contrib.auth.hashers.Argon2PasswordHasher',
+    'django.contrib.auth.hashers.BCryptSHA256PasswordHasher',
+    'django.contrib.auth.hashers.ScryptPasswordHasher',
+    'inscripcionFinales.hashers.PBKDF2ProvisoriaHasher',
+]
 
 
 # Password validation

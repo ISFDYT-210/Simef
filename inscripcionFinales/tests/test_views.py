@@ -16,11 +16,12 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection
 from django.test import TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
+from django.urls import reverse
 from django.utils import timezone
 
 from inscripcionFinales.models import (
-    Carrera, EstadoCursada, InscripcionFinal, Materia, MateriaCorrelativa, MesaFinal, RegistroAuditoria,
-    TribunalMesa, Usuario, usuarios_materia,
+    Carrera, EstadoCursada, InscripcionFinal, Instituto, IntentoRecuperacion, Materia, MateriaCorrelativa, MesaFinal,
+    RegistroAuditoria, TribunalMesa, Usuario, usuarios_materia,
 )
 
 
@@ -949,6 +950,45 @@ class InscribirFinalReinscripcionTest(TestCase):
         self.assertIn('oportunidades', respuesta['message'])
         self.assertFalse(InscripcionFinal.objects.filter(usuario=self.alumno, llamado=mesa_nueva).exists())
 
+    def test_un_ausente_viejo_sin_aprobada_no_cuenta_como_inscripcion_abierta(self):
+        """#309: filas viejas con ausente=True y aprobada NULL ya tienen resultado."""
+        mesa_pasada = MesaFinal.objects.create(
+            materia=self.materia, llamado=timezone.now() - timedelta(days=30), inscripcionAbierta=False)
+        InscripcionFinal.objects.create(
+            usuario=self.alumno, llamado=mesa_pasada, ausente=True, aprobada=None, nota=None)
+        mesa_nueva = self.mesa_abierta()
+
+        respuesta = self.client.post('/inscribir_final/', {'usuario': self.alumno.id, 'llamado': mesa_nueva.id}).json()
+
+        self.assertEqual(respuesta['status'], 'success')
+        self.assertTrue(InscripcionFinal.objects.filter(usuario=self.alumno, llamado=mesa_nueva).exists())
+
+
+class ListaFinalesInscriptosUserTest(TestCase):
+    """Mis finales inscriptos (/listaFinalesEst/) muestra solo lo que sigue sin resultado (#309)."""
+
+    @classmethod
+    def setUpTestData(cls):
+        carrera = Carrera.objects.create(nombre_carrera='Tecnicatura')
+        cls.materia = Materia.objects.create(nombre_materia='Didáctica', carrera=carrera, anio=2)
+        cls.alumno = crear_usuario('alu_mis_finales@test.com', 'Estudiante', 'Alumno', 82)
+        cls.alumno.carrera.add(carrera)
+
+    def test_un_ausente_viejo_no_aparece_y_una_pendiente_si(self):
+        mesa_pasada = MesaFinal.objects.create(
+            materia=self.materia, llamado=timezone.now() - timedelta(days=30), inscripcionAbierta=False)
+        ausente_viejo = InscripcionFinal.objects.create(
+            usuario=self.alumno, llamado=mesa_pasada, ausente=True, aprobada=None, nota=None)
+        mesa_nueva = MesaFinal.objects.create(
+            materia=self.materia, llamado=timezone.now() + timedelta(days=5), inscripcionAbierta=True)
+        pendiente = InscripcionFinal.objects.create(usuario=self.alumno, llamado=mesa_nueva)
+
+        self.client.force_login(self.alumno)
+        finales = list(self.client.get('/listaFinalesEst/').context['finales'])
+
+        self.assertIn(pendiente, finales)
+        self.assertNotIn(ausente_viejo, finales)
+
 
 class InscripcionMesaFormValidaReglasTest(TestCase):
     """
@@ -1071,6 +1111,49 @@ class CargarNotaFinalTest(TestCase):
         self.client.force_login(self.estudiante)
         respuesta = self.client.post(self.url, {'nota_final': '10'})
         self.assertEqual(respuesta.status_code, 403)
+
+    # #308: el resultado sale del acta firmada, así que no puede cargarse antes del examen.
+    def _mesa_futura(self, **inscripcion):
+        mesa = MesaFinal.objects.create(materia=self.materia, llamado=timezone.now() + timedelta(days=20))
+        insc = InscripcionFinal.objects.create(usuario=self.estudiante, llamado=mesa, **inscripcion)
+        return mesa, insc, f'/cargar_nota_final/{insc.id}/'
+
+    def test_no_carga_nota_en_una_mesa_que_todavia_no_se_tomo(self):
+        mesa, insc, url = self._mesa_futura(aprobada=None)
+        respuesta = self.client.post(url, {'nota_final': '7', 'numero_acta': '9', 'folio': '1'})
+        self.assertEqual(respuesta.status_code, 200)
+        self.assertContains(respuesta, 'todavía no se tomó')
+        insc.refresh_from_db()
+        mesa.refresh_from_db()
+        self.usuario_materia.refresh_from_db()
+        self.assertIsNone(insc.nota)
+        self.assertIsNone(insc.aprobada)
+        self.assertIsNone(self.usuario_materia.nota_final)
+        self.assertEqual(mesa.numero_acta, '')  # tampoco toca los datos de cierre
+
+    def test_no_marca_ausente_en_una_mesa_que_todavia_no_se_tomo(self):
+        _, insc, url = self._mesa_futura(aprobada=None)
+        self.client.post(url, {'ausente': 'on'})
+        insc.refresh_from_db()
+        self.assertFalse(insc.ausente)
+
+    def test_tampoco_corrige_en_una_mesa_futura(self):
+        directivo = crear_usuario('dir_nota@test.com', 'Directivo', 'Directora', 72)
+        self.client.force_login(directivo)
+        _, insc, url = self._mesa_futura(aprobada=True, nota=6)
+        self.client.post(url, {'nota_final': '8', 'motivo_correccion': 'Error de tipeo'})
+        insc.refresh_from_db()
+        self.assertEqual(insc.nota, 6)
+
+    def test_la_pantalla_avisa_y_deshabilita_el_boton_en_una_mesa_futura(self):
+        _, _, url = self._mesa_futura(aprobada=None)
+        respuesta = self.client.get(url)
+        self.assertContains(respuesta, 'Esta mesa todavía no se tomó')
+        self.assertContains(respuesta, 'type="submit" disabled')
+        # En una mesa pasada no hay aviso y el botón está habilitado
+        respuesta = self.client.get(self.url)
+        self.assertNotContains(respuesta, 'Esta mesa todavía no se tomó')
+        self.assertNotContains(respuesta, 'type="submit" disabled')
 
 
 class CorreccionNotaFinalTest(TestCase):
@@ -1615,8 +1698,9 @@ class LogoutTest(TestCase):
 class RecuperarPasswordPorDniTest(TestCase):
     """
     El login es por DNI, no por email (ver CustomLoginView), así que acá
-    también se pide el DNI. La respuesta tiene que ser idéntica exista o no
-    la cuenta, y tenga o no email cargado, para no revelar esos datos.
+    también se pide el DNI. Desde la #283 el campo avisa qué pasó: no hay
+    cuenta, no tiene email, está dada de baja o falló el envío. Si salió, la
+    pantalla siguiente dice a qué email, parcialmente oculto.
     """
 
     @classmethod
@@ -1625,6 +1709,8 @@ class RecuperarPasswordPorDniTest(TestCase):
         cls.sin_email = Usuario.objects.create(
             username='recuperar_sin_mail', nombre_completo='Sin Email', rol='Estudiante', dni=71,
         )
+        cls.con_puntos = crear_usuario('dni_largo@test.com', 'Estudiante', 'DNI Largo', 30111222)
+        cls.de_baja = crear_usuario('de_baja@test.com', 'Estudiante', 'De Baja', 72, is_active=False)
 
     def test_get_muestra_el_formulario_pidiendo_dni(self):
         respuesta = self.client.get('/recuperar_pass/')
@@ -1633,7 +1719,7 @@ class RecuperarPasswordPorDniTest(TestCase):
 
     def test_dni_con_email_manda_el_correo_de_reseteo(self):
         respuesta = self.client.post('/recuperar_pass/', {'dni': '70'})
-        self.assertRedirects(respuesta, '/password_reset/done/')
+        self.assertRedirects(respuesta, '/password_reset/done/', fetch_redirect_response=False)
         self.assertEqual(len(mail.outbox), 1)
         enviado = mail.outbox[0]
         self.assertEqual(enviado.to, ['recuperar_con_mail@test.com'])
@@ -1645,15 +1731,49 @@ class RecuperarPasswordPorDniTest(TestCase):
         self.assertEqual(mimetype, 'text/html')
         self.assertIn('Elegir nueva contraseña', html)
 
-    def test_dni_sin_email_no_manda_nada_pero_misma_respuesta(self):
-        respuesta = self.client.post('/recuperar_pass/', {'dni': '71'})
-        self.assertRedirects(respuesta, '/password_reset/done/')
+    def test_la_pantalla_final_dice_a_que_email_se_mando(self):
+        respuesta = self.client.post('/recuperar_pass/', {'dni': '70'}, follow=True)
+        self.assertContains(respuesta, 're•••@test.com')
+        self.assertNotContains(respuesta, 'recuperar_con_mail@test.com')
+        self.assertContains(respuesta, 'vence en 3 días')
+        # Se muestra una sola vez: si se vuelve a abrir, no queda el email
+        self.assertNotContains(self.client.get('/password_reset/done/'), 're•••@test.com')
+
+    def test_acepta_el_dni_con_puntos_y_espacios(self):
+        respuesta = self.client.post('/recuperar_pass/', {'dni': ' 30.111.222 '})
+        self.assertRedirects(respuesta, '/password_reset/done/', fetch_redirect_response=False)
+        self.assertEqual(mail.outbox[0].to, ['dni_largo@test.com'])
+
+    def test_dni_inexistente_avisa_en_el_campo(self):
+        respuesta = self.client.post('/recuperar_pass/', {'dni': '000000'})
+        self.assertEqual(respuesta.status_code, 200)
+        self.assertContains(respuesta, 'No hay ninguna cuenta con ese DNI')
+        self.assertContains(respuesta, 'value="000000"')
         self.assertEqual(len(mail.outbox), 0)
 
-    def test_dni_inexistente_no_manda_nada_pero_misma_respuesta(self):
-        respuesta = self.client.post('/recuperar_pass/', {'dni': '000000'})
-        self.assertRedirects(respuesta, '/password_reset/done/')
+    def test_dni_sin_email_avisa_que_vaya_a_preceptoria(self):
+        respuesta = self.client.post('/recuperar_pass/', {'dni': '71'})
+        self.assertEqual(respuesta.status_code, 200)
+        self.assertContains(respuesta, 'Tu cuenta no tiene un email cargado')
+        self.assertContains(respuesta, 'Preceptoría o Secretaría')
         self.assertEqual(len(mail.outbox), 0)
+
+    def test_cuenta_dada_de_baja_avisa_y_no_manda_nada(self):
+        respuesta = self.client.post('/recuperar_pass/', {'dni': '72'})
+        self.assertContains(respuesta, 'está dada de baja')
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_dni_vacio_pide_el_dni(self):
+        self.assertContains(self.client.post('/recuperar_pass/', {'dni': '  '}), 'Ingresá tu DNI.')
+
+    def test_el_nombre_en_el_correo_html_va_escapado(self):
+        """#300: el HTML del correo no puede dejar pasar etiquetas del nombre."""
+        crear_usuario('nombre_raro@test.com', 'Estudiante', 'Ana <b>Bold</b> & Cía', 73)
+        self.client.post('/recuperar_pass/', {'dni': '73'})
+        html, _ = mail.outbox[0].alternatives[0]
+        self.assertIn('Ana &lt;b&gt;Bold&lt;/b&gt; &amp; Cía', html)
+        self.assertNotIn('<b>Bold</b>', html)
+        self.assertIn('/reset/', html)  # el link sigue entero
 
     def test_el_link_del_correo_usa_el_token_de_django(self):
         self.client.post('/recuperar_pass/', {'dni': '70'})
@@ -1661,17 +1781,23 @@ class RecuperarPasswordPorDniTest(TestCase):
         self.assertIn('/reset/', cuerpo)
 
     @override_settings(EMAIL_BACKEND='inscripcionFinales.tests.test_views.CorreoQueFalla')
-    def test_si_el_envio_falla_se_ve_igual_pero_queda_en_el_log(self):
+    def test_si_el_envio_falla_lo_avisa_y_queda_en_el_log(self):
         """
-        Django 5.2 atrapa el error de envío para no revelar qué cuentas existen:
-        quien pide la recuperación ve la misma pantalla, y el error solo va al
-        log de django.contrib.auth. Por eso settings.LOGGING lo saca a la
-        consola también con DEBUG apagado (#274).
+        Django atrapa el error de envío para no revelar qué cuentas existen.
+        Como ahora el campo ya dice si el DNI tiene cuenta, se avisa que el
+        correo no salió en vez de decir que sí. El error sigue yendo al log de
+        django.contrib.auth, que settings.LOGGING saca a Vercel → Logs (#274).
         """
         with self.assertLogs('django.contrib.auth', level='ERROR') as registro:
             respuesta = self.client.post('/recuperar_pass/', {'dni': '70'})
-        self.assertRedirects(respuesta, '/password_reset/done/')
+        self.assertEqual(respuesta.status_code, 200)
+        self.assertContains(respuesta, 'No pudimos mandar el correo en este momento')
         self.assertIn('Failed to send password reset email', registro.output[0])
+
+    def test_enmascarar_email(self):
+        from inscripcionFinales.views import enmascarar_email
+        self.assertEqual(enmascarar_email('prueba@gmail.com'), 'pr•••@gmail.com')
+        self.assertEqual(enmascarar_email('ab@x.com'), 'a•••@x.com')
 
 
 class CorreoQueFalla:
@@ -1682,3 +1808,263 @@ class CorreoQueFalla:
 
     def send_messages(self, mensajes):
         raise ConnectionRefusedError('SMTP inaccesible')
+
+
+class CrearCarreraPermisosTest(TestCase):
+    """Crear carrera exige la misma capacidad que listar y editar carreras."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.instituto = Instituto.objects.create(
+            nombre_instituto='ISFDyT 210', email_instituto='i210@test.com',
+            direccion='Calle 1', localidad='Loc', ciudad='Ciudad')
+        cls.estudiante = crear_usuario('est_carr@test.com', 'Estudiante', 'Est Carrera', 80)
+        cls.profesor = crear_usuario('prof_carr@test.com', 'Profesor', 'Prof Carrera', 81)
+        cls.secretario = crear_usuario('sec_carr@test.com', 'Secretario', 'Sec Carrera', 82)
+        cls.super_admin = crear_usuario('adm_carr@test.com', 'Estudiante', 'Admin Carrera', 83, is_superuser=True)
+
+    def datos(self):
+        return {'nombre_carrera': 'Nueva Carrera', 'num_resolucion': '123/26',
+                'duracion_carrera': 3, 'instituto': self.instituto.pk}
+
+    def test_estudiante_no_puede_abrir_crear_carrera(self):
+        self.client.force_login(self.estudiante)
+        self.assertEqual(self.client.get('/career/').status_code, 403)
+
+    def test_estudiante_no_puede_crear_carrera_por_post(self):
+        self.client.force_login(self.estudiante)
+        r = self.client.post('/career/', self.datos())
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual(Carrera.objects.count(), 0)
+
+    def test_profesor_no_puede_abrir_crear_carrera(self):
+        self.client.force_login(self.profesor)
+        self.assertEqual(self.client.get('/career/').status_code, 403)
+
+    def test_secretario_puede_crear_carrera(self):
+        self.client.force_login(self.secretario)
+        r = self.client.post('/career/', self.datos())
+        self.assertEqual(r.status_code, 302)
+        self.assertTrue(Carrera.objects.filter(nombre_carrera='Nueva Carrera').exists())
+
+    def test_super_admin_puede_crear_carrera(self):
+        self.client.force_login(self.super_admin)
+        self.assertEqual(self.client.get('/career/').status_code, 200)
+
+    def test_sin_sesion_va_al_login(self):
+        r = self.client.get('/career/')
+        self.assertEqual(r.status_code, 302)
+        self.assertIn('/accounts/login/', r.url)
+
+    def test_ruta_institut_ya_no_existe(self):
+        self.client.force_login(self.secretario)
+        self.assertEqual(self.client.get('/institut/').status_code, 404)
+
+
+class ModalidadVaciaTest(TestCase):
+    """Issue #310: una inscripción sin modalidad cargada muestra un guion, no 'None'."""
+
+    CELDA_USER = '<td class="px-5 py-3">{}</td>'
+    CELDA_ADM = 'text-tinta-700">{}</span>'
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.carrera = Carrera.objects.create(nombre_carrera='Tecnicatura Modalidad')
+        cls.materia = Materia.objects.create(
+            nombre_materia='Matemática', carrera=cls.carrera, anio=1)
+        cls.alumno = crear_usuario('alu_modalidad@test.com', 'Estudiante', 'Alumno Modalidad', 84)
+        cls.secretario = crear_usuario('sec_modalidad@test.com', 'Secretario', 'Sec Modalidad', 85)
+        cls.inscripcion = usuarios_materia.objects.create(
+            usuario=cls.alumno, materia=cls.materia, modalidad=None)
+
+    def test_mis_materias_sin_modalidad_muestra_guion(self):
+        self.client.force_login(self.alumno)
+        r = self.client.get(reverse('lista_materias_inscriptas_user'))
+        self.assertContains(r, self.CELDA_USER.format('—'))
+        self.assertNotContains(r, '>None<')
+
+    def test_lista_adm_sin_modalidad_muestra_guion(self):
+        self.client.force_login(self.secretario)
+        r = self.client.get(reverse('lista_materias_inscriptas_adm'))
+        self.assertContains(r, self.CELDA_ADM.format('—'))
+        self.assertNotContains(r, '>None<')
+
+    def test_modalidad_cargada_se_sigue_viendo(self):
+        self.inscripcion.modalidad = 'Libre'
+        self.inscripcion.save()
+        self.client.force_login(self.alumno)
+        self.assertContains(
+            self.client.get(reverse('lista_materias_inscriptas_user')), self.CELDA_USER.format('Libre'))
+        self.client.force_login(self.secretario)
+        self.assertContains(
+            self.client.get(reverse('lista_materias_inscriptas_adm')), self.CELDA_ADM.format('Libre'))
+
+
+class ListadosAdministracionPermisosTest(TestCase):
+    """Los listados de inscripciones y mesas usan los mismos permisos que sus APIs (#311)."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.estudiante = crear_usuario('est_listados@test.com', 'Estudiante', 'Est Listados', 86)
+        cls.profesor = crear_usuario('prof_listados@test.com', 'Profesor', 'Prof Listados', 87)
+        cls.preceptor = crear_usuario('prec_listados@test.com', 'Preceptor', 'Prec Listados', 88)
+
+    def test_estudiante_recibe_403_en_listado_de_inscripciones(self):
+        self.client.force_login(self.estudiante)
+        self.assertEqual(self.client.get('/inscripcion_finales_lista/').status_code, 403)
+
+    def test_estudiante_recibe_403_en_listado_de_mesas(self):
+        self.client.force_login(self.estudiante)
+        self.assertEqual(self.client.get('/mesas_lista/').status_code, 403)
+
+    def test_profesor_no_ve_listado_de_inscripciones(self):
+        self.client.force_login(self.profesor)
+        self.assertEqual(self.client.get('/inscripcion_finales_lista/').status_code, 403)
+
+    def test_profesor_sigue_viendo_listado_de_mesas(self):
+        self.client.force_login(self.profesor)
+        self.assertEqual(self.client.get('/mesas_lista/').status_code, 200)
+
+    def test_preceptor_ve_los_dos_listados(self):
+        self.client.force_login(self.preceptor)
+        self.assertEqual(self.client.get('/inscripcion_finales_lista/').status_code, 200)
+        self.assertEqual(self.client.get('/mesas_lista/').status_code, 200)
+
+    def test_favicon_redirige_al_logo(self):
+        r = self.client.get('/favicon.ico')
+        self.assertEqual(r.status_code, 302)
+        self.assertTrue(r['Location'].endswith('Logo_i210_fondo_trans.png'))
+
+
+@override_settings(RECUPERAR_PASSWORD_LIMITE=3, RECUPERAR_PASSWORD_VENTANA_MINUTOS=15)
+class RecuperarPasswordLimiteTest(TestCase):
+    """
+    Desde la #283 "Recuperar contraseña" avisa si un DNI tiene cuenta. El límite
+    de pedidos por IP (#294) evita que se recorran DNIs uno tras otro. Se guarda
+    en la base porque Vercel corre varias instancias.
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        crear_usuario('limite@test.com', 'Estudiante', 'Con Email', 80)
+
+    def pedir(self, dni='000000', ip='10.0.0.1', **extra):
+        return self.client.post('/recuperar_pass/', {'dni': dni}, REMOTE_ADDR=ip, **extra)
+
+    def test_dentro_del_limite_responde_normal(self):
+        for _ in range(3):
+            respuesta = self.pedir()
+        self.assertEqual(respuesta.status_code, 200)
+        self.assertContains(respuesta, 'No hay ninguna cuenta con ese DNI')
+
+    def test_pasado_el_limite_muestra_un_mensaje_y_no_revela_el_dni(self):
+        for _ in range(3):
+            self.pedir()
+        respuesta = self.pedir()
+        self.assertEqual(respuesta.status_code, 429)
+        self.assertContains(respuesta, 'Hiciste muchos pedidos seguidos', status_code=429)
+        self.assertNotContains(respuesta, 'No hay ninguna cuenta con ese DNI', status_code=429)
+
+    def test_pasado_el_limite_no_manda_el_correo(self):
+        for _ in range(3):
+            self.pedir()
+        self.pedir(dni='80')
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_el_limite_es_por_ip(self):
+        for _ in range(3):
+            self.pedir(ip='10.0.0.1')
+        respuesta = self.pedir(ip='10.0.0.2')
+        self.assertEqual(respuesta.status_code, 200)
+
+    def test_los_pedidos_viejos_no_cuentan(self):
+        for _ in range(3):
+            self.pedir()
+        IntentoRecuperacion.objects.update(creado=timezone.now() - timedelta(minutes=16))
+        respuesta = self.pedir()
+        self.assertEqual(respuesta.status_code, 200)
+
+    def test_abrir_la_pantalla_no_cuenta(self):
+        for _ in range(5):
+            self.client.get('/recuperar_pass/', REMOTE_ADDR='10.0.0.1')
+        self.assertEqual(self.pedir().status_code, 200)
+
+    def test_queda_registrado_en_el_log(self):
+        for _ in range(3):
+            self.pedir()
+        with self.assertLogs('inscripcionFinales.views', level='WARNING') as log:
+            self.pedir()
+        self.assertIn('recuperar contraseña', log.output[0].lower())
+
+    @override_settings(CONFIAR_EN_IP_DEL_PROXY=True)
+    def test_detras_del_proxy_usa_la_ip_que_informa(self):
+        for _ in range(3):
+            self.pedir(ip='127.0.0.1', HTTP_X_REAL_IP='200.1.1.1')
+        bloqueado = self.pedir(ip='127.0.0.1', HTTP_X_REAL_IP='200.1.1.1')
+        otro = self.pedir(ip='127.0.0.1', HTTP_X_REAL_IP='200.1.1.2')
+        self.assertEqual(bloqueado.status_code, 429)
+        self.assertEqual(otro.status_code, 200)
+
+    def test_sin_proxy_ignora_la_cabecera(self):
+        for _ in range(3):
+            self.pedir(HTTP_X_REAL_IP='200.1.1.1')
+        # Cambiar la cabecera no sirve para esquivar el límite
+        respuesta = self.pedir(HTTP_X_REAL_IP='200.1.1.9')
+        self.assertEqual(respuesta.status_code, 429)
+
+
+class RestablecerPasswordPantallasTest(TestCase):
+    """
+    Pantallas del link del correo de recuperar contraseña (#302): elegir la
+    contraseña nueva, enlace vencido y éxito. Mismo diseño y trato ("vos") que
+    el resto del sistema.
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.usuario = crear_usuario('restablecer@test.com', 'Estudiante', 'Con Link', 90)
+
+    def abrir_link(self):
+        from django.contrib.auth.tokens import default_token_generator
+        from django.utils.encoding import force_bytes
+        from django.utils.http import urlsafe_base64_encode
+        uid = urlsafe_base64_encode(force_bytes(self.usuario.pk))
+        token = default_token_generator.make_token(self.usuario)
+        # Django cambia el token por "set-password" y lo guarda en la sesión
+        return self.client.get(f'/reset/{uid}/{token}/', follow=True)
+
+    def test_los_campos_tienen_rotulo_asociado(self):
+        respuesta = self.abrir_link()
+        self.assertContains(respuesta, '<label for="id_new_password1"')
+        self.assertContains(respuesta, '<label for="id_new_password2"')
+
+    def test_muestra_los_requisitos_de_la_contrasena(self):
+        self.assertContains(self.abrir_link(), 'Mínimo 8 caracteres')
+
+    def test_los_dos_campos_tienen_boton_para_mostrar_la_contrasena(self):
+        self.assertContains(self.abrir_link(), 'Mostrar contraseña', count=2)
+
+    def test_contrasenas_distintas_avisa_en_el_campo_con_vos(self):
+        url = self.abrir_link().redirect_chain[-1][0]
+        respuesta = self.client.post(url, {'new_password1': 'Clave-nueva-123', 'new_password2': 'Clave-nueva-124'})
+        self.assertContains(respuesta, 'Las dos contraseñas no coinciden.')
+        self.assertNotContains(respuesta, 'entre si')
+
+    def test_contrasena_valida_cambia_y_lleva_a_la_pantalla_de_exito(self):
+        url = self.abrir_link().redirect_chain[-1][0]
+        respuesta = self.client.post(url, {'new_password1': 'Clave-nueva-123', 'new_password2': 'Clave-nueva-123'})
+        self.assertRedirects(respuesta, '/reset/done/', fetch_redirect_response=False)
+        self.usuario.refresh_from_db()
+        self.assertTrue(self.usuario.check_password('Clave-nueva-123'))
+
+    def test_enlace_invalido_ofrece_pedir_uno_nuevo(self):
+        respuesta = self.client.get('/reset/MTIz/token-invalido/')
+        self.assertContains(respuesta, 'Pedir un enlace nuevo')
+        self.assertContains(respuesta, 'href="/recuperar_pass/"')
+        self.assertNotContains(respuesta, 'solicita')
+
+    def test_exito_tiene_boton_para_iniciar_sesion(self):
+        respuesta = self.client.get('/reset/done/')
+        self.assertContains(respuesta, 'Iniciar sesión')
+        self.assertContains(respuesta, 'href="/accounts/login/"')
+        self.assertNotContains(respuesta, 'Puedes')

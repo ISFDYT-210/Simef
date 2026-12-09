@@ -32,4 +32,7 @@ DATABASES = {
 SECURE_SSL_REDIRECT = False
 
 # El hasher por defecto es lento a propósito; en los tests no aporta nada.
-PASSWORD_HASHERS = ['django.contrib.auth.hashers.MD5PasswordHasher']
+PASSWORD_HASHERS = [
+    'django.contrib.auth.hashers.MD5PasswordHasher',
+    'inscripcionFinales.hashers.PBKDF2ProvisoriaHasher',
+]

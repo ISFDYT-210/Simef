@@ -7,11 +7,12 @@ from django.http import HttpResponse
 from django import forms
 from django.db.models import Q
 from django.forms import DateInput
-from django.contrib.auth.forms import UserCreationForm
+from django.contrib.auth.forms import SetPasswordForm, UserCreationForm
 from django.core.validators import RegexValidator
 #from django.forms import ModelForm, CustomPasswordChangeForm
 from .models import *
 from django.utils.crypto import get_random_string
+from django.utils import timezone
 
 logger = logging.getLogger(__name__)
 
@@ -622,14 +623,24 @@ class NotaFinalForm(forms.Form):
     # un error de tipeo. Ver cargar_nota_final.
     motivo_correccion = forms.CharField(max_length=255, required=False, widget=forms.Textarea(attrs={'rows': 2}))
 
-    def __init__(self, *args, es_correccion=False, **kwargs):
+    def __init__(self, *args, es_correccion=False, fecha_llamado=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.es_correccion = es_correccion
+        self.fecha_llamado = fecha_llamado
         if es_correccion:
             self.fields['motivo_correccion'].required = True
 
     def clean(self):
         cleaned_data = super().clean()
+        # #308: el resultado sale del acta que firma el tribunal, así que no
+        # puede existir antes del examen. Evita cargar una nota en la mesa
+        # equivocada (una futura) y que el estudiante la vea como aprobada.
+        if self.fecha_llamado and self.fecha_llamado > timezone.now():
+            fecha = timezone.localtime(self.fecha_llamado).strftime('%d/%m/%Y %H:%M')
+            raise forms.ValidationError(
+                f'Esta mesa todavía no se tomó (es el {fecha}). El resultado se carga '
+                'después del examen, con el acta firmada.'
+            )
         nota_final = cleaned_data.get('nota_final')
         ausente = cleaned_data.get('ausente')
         if ausente and nota_final is not None:
@@ -693,6 +704,13 @@ class ArchivoForm(forms.Form):
             'accept': '.csv'
         })
     )
+    # Las filas sin columna Rol se crean con este rol. Así la planilla de
+    # docentes de la institución, que no trae Rol, se carga eligiendo
+    # Profesor, en vez de crearlos como estudiantes sin aviso (#285).
+    rol_por_defecto = forms.ChoiceField(
+        label='Si una fila no trae la columna Rol, crear el usuario como',
+        choices=Usuario.ROL_CHOICES, initial=Usuario.ESTUDIANTE, required=False,
+    )
     
     def clean_csv_file(self):
         file = self.cleaned_data['csv_file']
@@ -706,3 +724,14 @@ class ArchivoForm(forms.Form):
             raise forms.ValidationError('Solo se permiten archivos CSV.')
         
         return file
+
+class ElegirPasswordForm(SetPasswordForm):
+    """Contraseña nueva desde el link del correo (#302).
+
+    La traducción de Django dice "no coinciden entre si" (sin tilde y de
+    usted); el sistema habla de vos.
+    """
+    error_messages = {
+        **SetPasswordForm.error_messages,
+        'password_mismatch': 'Las dos contraseñas no coinciden.',
+    }

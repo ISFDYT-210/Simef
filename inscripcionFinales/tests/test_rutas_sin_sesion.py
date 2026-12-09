@@ -30,6 +30,7 @@ RUTAS_PUBLICAS = {
     'password_reset/done/': 'Aviso de que se envió el enlace',
     'reset/<uidb64>/<token>/': 'Enlace del email; sin token válido no deja cambiar nada',
     'reset/done/': 'Aviso de contraseña cambiada',
+    'favicon.ico': 'Ícono del sitio; redirige al logo estático (#311)',
 }
 
 # Con ADMIN_HABILITADO apagado (producción y CI), /admin es esta ruta, que

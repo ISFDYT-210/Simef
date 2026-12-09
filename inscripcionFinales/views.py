@@ -1,4 +1,5 @@
 import logging
+import ipaddress
 import re
 import unicodedata
 from collections import defaultdict
@@ -9,12 +10,11 @@ from .forms import *
 from . import correlativas
 from .constancia_pdf import generar_constancia_pdf
 from django.views.generic import CreateView,TemplateView,ListView,UpdateView,DeleteView,FormView
-from django.core.mail import send_mail
 from django.contrib.auth import *
 from django.contrib import messages
 from django.db.models import Q,Prefetch,OuterRef,F,Count
 from django import forms
-from datetime import datetime   
+from datetime import datetime, timedelta
 from django.http import Http404, HttpResponse, JsonResponse, HttpResponseRedirect
 import csv
 from django.contrib.auth.models import User
@@ -27,6 +27,8 @@ from django.views.decorators.csrf import csrf_protect
 from math import *
 from json import *
 from django.template import loader
+from django.conf import settings
+from django.core.mail import EmailMultiAlternatives
 from django.template.loader import render_to_string
 from django.http import HttpResponse
 from io import BytesIO
@@ -73,6 +75,8 @@ from django.utils.timezone import now
 from .permissions import capacidad_requerida, rol_requerido, CapacidadRequeridaMixin
 from .audit import registrar_auditoria
 from . import bajas
+from . import carga_masiva
+from .hashers import HASHER_PROVISORIO
 
 logger = logging.getLogger(__name__)
 
@@ -393,8 +397,8 @@ class institutoView(CreateView):
         return redirect('/')
     
 
-class carreraView(CreateView):
-       
+class carreraView(CapacidadRequeridaMixin, CreateView):
+    capacidades_requeridas = ('gestionar_materias',)
     model = Carrera
     form_class = carreraForm
 
@@ -517,8 +521,10 @@ def _pagina_json(queryset, request, armar_fila, por_pagina=10):
     })
 
 
-class listInscripcion(TemplateView):
+class listInscripcion(CapacidadRequeridaMixin, TemplateView):
     """Solo sirve el HTML; las filas las pide el navegador a api_lista_inscripciones."""
+    # Mismo criterio que la API: puede_administrar() (#311)
+    capacidades_requeridas = ('gestionar_mesas',)
     template_name = 'registration/list_inscripcion.html'
 
 
@@ -535,8 +541,10 @@ def api_lista_inscripciones(request):
     })
 
 
-class listMesa(TemplateView):
+class listMesa(CapacidadRequeridaMixin, TemplateView):
     """Solo sirve el HTML; las filas las pide el navegador a api_lista_mesas."""
+    # Mismo criterio que la API: gestiona mesas o es Profesor (#311)
+    capacidades_requeridas = ('gestionar_mesas', 'cargar_notas')
     template_name = 'registration/mesas_finales_lista.html'
 
 
@@ -581,6 +589,9 @@ class showUser(ListView):
 
 def lista_materias_user(request):
     materias_con_requisitos = correlativas.materias_con_requisitos(request.user)
+    for item in materias_con_requisitos:
+        # La regla de las prácticas la decide el servidor (#288)
+        item['practica'] = correlativas.es_practica(item['materia'])
     return render(request, 'materias/lista_materias_disponibles_user.html', {
         'materias_con_requisitos': materias_con_requisitos,
     })
@@ -684,9 +695,9 @@ def lista_finales_user(request):
 
 def lista_finales_inscriptos_user(request):
     usuario = request.user.id
-    finales_inscriptos = InscripcionFinal.objects.de_alta().filter(
+    # #309: un Ausente viejo con aprobada NULL ya tiene resultado, no es inscripción vigente.
+    finales_inscriptos = InscripcionFinal.objects.de_alta().sin_resultado().filter(
         usuario_id=usuario,
-        aprobada=None
     )
     return render(request, 'finales/lista_finales_inscriptos_user.html', {'finales': finales_inscriptos})
 
@@ -907,20 +918,17 @@ def inscripcionMateriaEst(request, materia_id, modalidad):
         messages.warning(request, 'Ya estás inscrito en esta materia.')
         return redirect('/inscripcionMateriaEst')
 
-    # Validar la inscripción
-    if validar_inscripcion_materias(inscripcion_usuario.id, materia_id):
-        nueva_inscripcion = usuarios_materia(
-            usuario=inscripcion_usuario,
-            materia=materia,
-            modalidad=modalidad
-        )
-        nueva_inscripcion.save()
+    # Las mismas reglas que ofrece la pantalla: materia de su carrera, de alta,
+    # con la inscripción abierta y las correlativas cumplidas, y una modalidad
+    # permitida (#288). Antes solo las aplicaba la pantalla.
+    motivo = correlativas.motivo_para_no_inscribir(inscripcion_usuario, materia, modalidad)
+    if motivo:
+        messages.error(request, f'No podés inscribirte en {materia}: {motivo}.')
+        return redirect('/inscripcionMateriaEst')
 
-        messages.success(request, 'Te has inscrito exitosamente en la materia.')
-        return redirect('/inscripcionMateriaEst')
-    else:
-        messages.error(request, 'No cumples con los requisitos para inscribirte en esta materia.')
-        return redirect('/inscripcionMateriaEst')
+    usuarios_materia.objects.create(usuario=inscripcion_usuario, materia=materia, modalidad=modalidad)
+    messages.success(request, 'Te has inscrito exitosamente en la materia.')
+    return redirect('/inscripcionMateriaEst')
 
 def exito_inscripcion_mesa(request):
     return render(request, 'finales/exito_inscripcion_mesa.html')
@@ -1043,10 +1051,15 @@ def cargar_usuarios(request):
                     messages.error(request, 'No se pudo leer el archivo. Verifique la codificación.')
                     return render(request, 'registration/cargar_usuarios.html', {'formulario': formulario})
                 
-                # Procesar CSV
-                lineas = contenido.splitlines()
-                reader = csv.DictReader(lineas, delimiter=',')
-                
+                # Procesar CSV. Acepta comas o punto y coma (Excel en castellano),
+                # y los encabezados de la planilla de la institución (#285).
+                lineas = contenido.lstrip('\ufeff').splitlines()
+                delimitador = carga_masiva.detectar_delimitador(lineas[0] if lineas else '')
+                reader = csv.DictReader(lineas, delimiter=delimitador)
+                reader.fieldnames = carga_masiva.normalizar_encabezados(reader.fieldnames)
+                # Rol de las filas que no traen la columna Rol: lo elige quien sube el archivo
+                rol_por_defecto = formulario.cleaned_data.get('rol_por_defecto') or Usuario.ESTUDIANTE
+
                 usuarios_creados = 0
                 usuarios_duplicados = 0
                 notas_cargadas = 0
@@ -1054,20 +1067,52 @@ def cargar_usuarios(request):
                 # DNI -> contraseña generada, para mostrarla una sola vez en
                 # la pantalla de resultado (no queda guardada en ningún lado).
                 credenciales_generadas = []
+                resumen_docentes = carga_masiva.ResumenDocentes()
+                # DNIs ya vistos en este archivo: un docente ocupa una fila por
+                # materia, y no cuenta como "ya existía" en cada una.
+                dnis_vistos = set()
+                docente_anterior = None
 
                 # Validar encabezados requeridos. El email quedó opcional (el
                 # login es por DNI), por eso no está en esta lista.
                 campos_requeridos = ['Nombre estudiante', 'Documento estudiante']
                 if not all(campo in reader.fieldnames for campo in campos_requeridos):
-                    messages.error(request, f'El archivo debe contener las columnas: {", ".join(campos_requeridos)}')
+                    messages.error(request, 'El archivo debe tener una columna con el nombre (Nombre, Nombre y '
+                                            'Apellido o Nombre estudiante) y otra con el DNI (DNI, Documento o '
+                                            'Documento estudiante).')
                     return render(request, 'registration/cargar_usuarios.html', {'formulario': formulario})
 
                 for numero_fila, fila in enumerate(reader, start=2):
                     try:
                         # Campos obligatorios
-                        email = fila.get('Correo electrónico', '').strip()
-                        nombre_completo = fila.get('Nombre estudiante', '').strip()
-                        dni_str = fila.get('Documento estudiante', '').strip()
+                        email = (fila.get('Correo electrónico') or '').strip()
+                        nombre_completo = (fila.get('Nombre estudiante') or '').strip()
+                        apellido = (fila.get('Apellido') or '').strip()
+                        if nombre_completo and apellido:
+                            nombre_completo = f'{nombre_completo} {apellido}'
+                        dni_str = re.sub(r'[\s.]', '', fila.get('Documento estudiante') or '')
+
+                        # El rol va primero: de él depende qué es la columna Materia.
+                        # Sin columna Rol, el que se eligió al subir el archivo.
+                        texto_rol = (fila.get('Rol') or '').strip()
+                        rol = carga_masiva.rol_canonico(texto_rol or rol_por_defecto)
+                        if rol is None:
+                            roles_validos = [valor for valor, _ in Usuario.ROL_CHOICES]
+                            errores.append(f'Fila {numero_fila}: Rol inválido ({texto_rol}). '
+                                           f'Opciones: {", ".join(roles_validos)}')
+                            docente_anterior = None
+                            continue
+
+                        # Planilla de docentes de la institución: una fila por
+                        # materia, con el nombre (y a veces el DNI y el mail)
+                        # vacíos en las filas siguientes del mismo docente.
+                        if rol == Usuario.PROFESOR and docente_anterior and (
+                                (not nombre_completo and dni_str in ('', docente_anterior['dni']))
+                                or (nombre_completo == docente_anterior['nombre'] and not dni_str)):
+                            nombre_completo = docente_anterior['nombre']
+                            dni_str = docente_anterior['dni']
+                            email = email or docente_anterior['email']
+                        docente_anterior = None
 
                         # Validaciones básicas
                         if not nombre_completo or not dni_str:
@@ -1105,12 +1150,32 @@ def cargar_usuarios(request):
                             duplicado_query |= Q(email=email)
                         usuario_existente = Usuario.objects.filter(duplicado_query).first()
                         if usuario_existente:
-                            usuarios_duplicados += 1
+                            if usuario_existente.dni not in dnis_vistos:
+                                usuarios_duplicados += 1
+                                dnis_vistos.add(usuario_existente.dni)
+                            tiene_materia = bool((fila.get('Materia') or '').strip())
+                            if rol == Usuario.PROFESOR or usuario_existente.es_profesor():
+                                # Un docente nunca se inscribe como estudiante (#285)
+                                if rol == Usuario.PROFESOR and usuario_existente.es_profesor():
+                                    carga_masiva.asignar_materia(request, usuario_existente, fila, numero_fila,
+                                                                 resumen_docentes)
+                                    docente_anterior = {'nombre': nombre_completo, 'dni': dni_str, 'email': email or ''}
+                                elif rol == Usuario.PROFESOR or tiene_materia:
+                                    errores.append(
+                                        f'Fila {numero_fila}: el DNI {dni} ya está cargado como '
+                                        f'{usuario_existente.get_rol_display()} y la fila es de '
+                                        f'{dict(Usuario.ROL_CHOICES)[rol]}. No se cambió nada.')
+                                continue
+                            if not usuario_existente.es_estudiante():
+                                if tiene_materia:
+                                    errores.append(
+                                        f'Fila {numero_fila}: el DNI {dni} es de '
+                                        f'{usuario_existente.get_rol_display()}: '
+                                        'solo a estudiantes se les cargan materias y notas.')
+                                continue
                             carrera_para_notas = None
-                            if fila.get('Carrera', '').strip():
-                                carrera_para_notas = Carrera.objects.filter(
-                                    nombre_carrera__iexact=fila['Carrera'].strip()
-                                ).first()
+                            if (fila.get('Carrera') or '').strip():
+                                carrera_para_notas = carga_masiva.buscar_carrera(fila['Carrera'])
                                 if carrera_para_notas and not usuario_existente.carrera.filter(id=carrera_para_notas.id).exists():
                                     usuario_existente.carrera.add(carrera_para_notas)
                             if _cargar_nota_de_fila(usuario_existente, fila, carrera_para_notas, numero_fila, errores,
@@ -1173,22 +1238,13 @@ def cargar_usuarios(request):
                         elif sexo in ['FEMENINO']:
                             sexo = 'F'
                         
-                        # Rol (por defecto Estudiante)
-                        # Se valida contra los roles reales del modelo, sin
-                        # importar mayúsculas: 'PRECEPTOR' se guarda como 'Preceptor'.
-                        rol = fila.get('Rol', '').strip() or 'Estudiante'
-                        roles_validos = [valor for valor, _ in Usuario.ROL_CHOICES]
-                        rol = next((r for r in roles_validos if r.lower() == rol.lower()), None)
-                        if rol is None:
-                            errores.append(f'Fila {numero_fila}: Rol inválido. Opciones: {", ".join(roles_validos)}')
-                            continue
-                        
-                        # Buscar carrera si se especifica
+                        # Buscar carrera si se especifica. A un docente no se lo
+                        # rechaza por eso: la carrera solo sirve para ubicar la
+                        # materia que dicta, y el resumen avisa que no está (#285).
                         carrera_obj = None
-                        if fila.get('Carrera', '').strip():
-                            try:
-                                carrera_obj = Carrera.objects.get(nombre_carrera__iexact=fila['Carrera'].strip())
-                            except Carrera.DoesNotExist:
+                        if (fila.get('Carrera') or '').strip():
+                            carrera_obj = carga_masiva.buscar_carrera(fila['Carrera'])
+                            if carrera_obj is None and rol != Usuario.PROFESOR:
                                 errores.append(f'Fila {numero_fila}: Carrera no encontrada ({fila["Carrera"].strip()})')
                                 continue
                         
@@ -1205,6 +1261,7 @@ def cargar_usuarios(request):
                                 dni=dni,
                                 username=username,
                                 password=password,
+                                hasher=HASHER_PROVISORIO,
                                 matricula=matricula,
                                 fecha_nac=fecha_nac,
                                 telefono_1=telefono_1,
@@ -1227,6 +1284,7 @@ def cargar_usuarios(request):
                                 dni=dni,
                                 username=username,
                                 password=password,
+                                hasher=HASHER_PROVISORIO,
                                 fecha_nac=fecha_nac,
                                 telefono_1=telefono_1,
                                 telefono_2=telefono_2,
@@ -1249,6 +1307,7 @@ def cargar_usuarios(request):
                                 dni=dni,
                                 username=username,
                                 password=password,
+                                hasher=HASHER_PROVISORIO,
                                 fecha_nac=fecha_nac,
                                 telefono_1=telefono_1,
                                 telefono_2=telefono_2,
@@ -1271,6 +1330,7 @@ def cargar_usuarios(request):
                                 dni=dni,
                                 username=username,
                                 password=password,
+                                hasher=HASHER_PROVISORIO,
                                 fecha_nac=fecha_nac,
                                 telefono_1=telefono_1,
                                 telefono_2=telefono_2,
@@ -1291,6 +1351,7 @@ def cargar_usuarios(request):
                                 dni=dni,
                                 username=username,
                                 password=password,
+                                hasher=HASHER_PROVISORIO,
                                 fecha_nac=fecha_nac,
                                 telefono_1=telefono_1,
                                 telefono_2=telefono_2,
@@ -1307,11 +1368,21 @@ def cargar_usuarios(request):
                         if carrera_obj:
                             usuario.carrera.add(carrera_obj)
 
-                        if _cargar_nota_de_fila(usuario, fila, carrera_obj, numero_fila, errores, request=request):
-                            notas_cargadas += 1
+                        # Materia: para un estudiante, la inscripción con sus notas;
+                        # para un docente, la materia que dicta (#285).
+                        if rol == Usuario.PROFESOR:
+                            carga_masiva.asignar_materia(request, usuario, fila, numero_fila, resumen_docentes)
+                            docente_anterior = {'nombre': nombre_completo, 'dni': dni_str, 'email': email or ''}
+                        elif rol == Usuario.ESTUDIANTE:
+                            if _cargar_nota_de_fila(usuario, fila, carrera_obj, numero_fila, errores, request=request):
+                                notas_cargadas += 1
+                        elif (fila.get('Materia') or '').strip():
+                            errores.append(f'Fila {numero_fila}: se creó a {nombre_completo}, pero se ignoró la '
+                                           'Materia: solo a estudiantes se les cargan materias y notas.')
 
                         credenciales_generadas.append({'dni': dni, 'email': email, 'password': password})
                         usuarios_creados += 1
+                        dnis_vistos.add(str(dni))
                         
                     except IntegrityError as e:
                         if 'UNIQUE constraint' in str(e):
@@ -1321,40 +1392,48 @@ def cargar_usuarios(request):
                     except Exception as e:
                         errores.append(f'Fila {numero_fila}: Error inesperado - {str(e)}')
                 
-                if usuarios_creados or notas_cargadas:
+                materias_asignadas = resumen_docentes.asignadas
+                if usuarios_creados or notas_cargadas or materias_asignadas:
                     registrar_auditoria(
                         request,
                         f'Carga masiva de usuarios ({archivo_csv.name}): {usuarios_creados} creado(s), '
-                        f'{usuarios_duplicados} ya existían, {notas_cargadas} fila(s) con notas, {len(errores)} error(es)',
+                        f'{usuarios_duplicados} ya existían, {notas_cargadas} fila(s) con notas, '
+                        f'{materias_asignadas} materia(s) asignada(s) a docentes, {len(errores)} error(es)',
                         'Usuario',
                     )
 
                 # Mostrar resultados
-                if errores:
+                resultado = {
+                    'usuarios_creados': usuarios_creados,
+                    'usuarios_duplicados': usuarios_duplicados,
+                    'notas_cargadas': notas_cargadas,
+                    'materias_asignadas': materias_asignadas,
+                    'resumen_docentes': resumen_docentes,
+                    'credenciales_generadas': credenciales_generadas,
+                }
+                if errores or resumen_docentes.hay_avisos:
                     partes = [f'{usuarios_creados} usuario(s) creado(s)']
                     if notas_cargadas:
                         partes.append(f'{notas_cargadas} nota(s) cargada(s)')
+                    if materias_asignadas:
+                        partes.append(f'{materias_asignadas} materia(s) asignada(s) a docentes')
                     messages.warning(request, ', '.join(partes) + ', con algunas advertencias.')
                     return render(request, 'registration/warning_carga_masiva.html', {
-                        'usuarios_creados': usuarios_creados,
-                        'usuarios_duplicados': usuarios_duplicados,
-                        'notas_cargadas': notas_cargadas,
+                        **resultado,
                         'errores': errores[:20],  # Mostrar máximo 20 errores
-                        'credenciales_generadas': credenciales_generadas,
                     })
-                elif usuarios_creados > 0 or notas_cargadas > 0:
+                elif usuarios_creados > 0 or notas_cargadas > 0 or materias_asignadas or resumen_docentes.hay_docentes:
                     partes = []
                     if usuarios_creados:
                         partes.append(f'{usuarios_creados} usuario(s) creado(s)')
                     if notas_cargadas:
                         partes.append(f'{notas_cargadas} nota(s) cargada(s)')
+                    if materias_asignadas:
+                        partes.append(f'{materias_asignadas} materia(s) asignada(s) a docentes')
+                    if not partes:
+                        partes.append('Los docentes ya tenían cargadas esas materias')
                     messages.success(request, ', '.join(partes) + ' correctamente.')
-                    return render(request, 'registration/exito_carga_masiva.html', {
-                        'usuarios_creados': usuarios_creados,
-                        'usuarios_duplicados': usuarios_duplicados,
-                        'notas_cargadas': notas_cargadas,
-                        'credenciales_generadas': credenciales_generadas,
-                    })
+                    return render(request, 'registration/exito_carga_masiva.html', resultado)
                 elif usuarios_duplicados > 0:
                     messages.warning(request, f'{usuarios_duplicados} usuario(s) ya existían en el sistema; no había notas para cargarles.')
                     return render(request, 'registration/warning_carga_masiva.html', {
@@ -1888,11 +1967,6 @@ def listar_usuarios_materia(request):
 # distinto: ignoraba la modalidad Libre y bloqueaba a quien tuviera cualquier
 # nota de final, incluso desaprobada. Se eliminó para que no se edite por error.
 
-def validar_inscripcion_materias(usuario_id, materia_id):
-    """Para cursar: cursada aprobada de cada correlativa (ver inscripcionFinales/correlativas.py)."""
-    puede, _motivo = correlativas.puede_cursar(usuario_id, materia_id)
-    return puede
-
 
 
 def inscribir_usuario(usuario, materia):
@@ -1940,7 +2014,7 @@ def cargar_nota_final(request, inscripcion_id):
         return render(request, '403_forbidden.html', status=403)
 
     if request.method == 'POST':
-       form = NotaFinalForm(request.POST, es_correccion=es_correccion)
+       form = NotaFinalForm(request.POST, es_correccion=es_correccion, fecha_llamado=mesa.llamado)
        if form.is_valid():
             nota_final = form.cleaned_data['nota_final']
             ausente = form.cleaned_data['ausente']
@@ -1998,7 +2072,8 @@ def cargar_nota_final(request, inscripcion_id):
             return redirect('/listaFinalesAdm')  # Ajusta esto a tu URL de redirección
     else:
         form = NotaFinalForm(
-            initial={'numero_acta': mesa.numero_acta, 'folio': mesa.folio}, es_correccion=es_correccion
+            initial={'numero_acta': mesa.numero_acta, 'folio': mesa.folio}, es_correccion=es_correccion,
+            fecha_llamado=mesa.llamado,
         )
 
     context = {
@@ -2007,6 +2082,7 @@ def cargar_nota_final(request, inscripcion_id):
         'usuario_materia': usuario_materia,
         'mesa': mesa,
         'es_correccion': es_correccion,
+        'mesa_futura': mesa.llamado > timezone.now(),
     }
     return render(request, 'finales/cargar_nota.html', context)
 
@@ -2164,10 +2240,10 @@ def inscribir_final(request):
         # todavía) a otra mesa de esta materia. Una vez cargado el resultado
         # (nota o ausente) deja de contar acá: si le quedan oportunidades,
         # puede volver a anotarse (ver validar_inscripcion_final más abajo).
-        if InscripcionFinal.objects.de_alta().filter(
+        # #309: mismo criterio que finales_con_requisitos (un Ausente no cuenta como abierta).
+        if InscripcionFinal.objects.de_alta().sin_resultado().filter(
             usuario=usuario,
             llamado__materia=mesa_final.materia,
-            aprobada__isnull=True,
         ).exists():
             return JsonResponse({
                 'status': 'error',
@@ -2634,39 +2710,126 @@ def obtener_contexto_reporte(usuario):
 
 
 # ========== RECUPERACIÓN DE CONTRASEÑA ==========
+class PasswordResetQueAvisa(PasswordResetForm):
+    """Como el de Django, pero deja saber si el envío falló (#283).
+
+    Django atrapa el error para no revelar qué cuentas existen. Acá ya se le
+    dice a quien pide la recuperación si su DNI tiene cuenta, así que no hay
+    nada que ocultar, y es mejor avisarle que decirle que el correo salió. El
+    error se sigue anotando igual, para que quede en Vercel → Logs.
+    """
+    envio_fallo = False
+
+    def send_mail(self, subject_template_name, email_template_name, context, from_email, to_email,
+                  html_email_template_name=None):
+        asunto = ''.join(loader.render_to_string(subject_template_name, context).splitlines())
+        mensaje = EmailMultiAlternatives(asunto, loader.render_to_string(email_template_name, context),
+                                         from_email, [to_email])
+        if html_email_template_name is not None:
+            mensaje.attach_alternative(loader.render_to_string(html_email_template_name, context), 'text/html')
+        try:
+            mensaje.send()
+        except Exception:
+            self.envio_fallo = True
+            logging.getLogger('django.contrib.auth').exception(
+                'Failed to send password reset email to %s', context['user'].pk)
+
+
+def enmascarar_email(email):
+    """'prueba@gmail.com' -> 'pr•••@gmail.com': alcanza para reconocerlo sin mostrarlo entero."""
+    usuario, _, dominio = email.partition('@')
+    return f'{usuario[:2] if len(usuario) > 2 else usuario[:1]}•••@{dominio}'
+
+
+MOTIVO_PRECEPTORIA = 'Pedí el blanqueo de la contraseña en Preceptoría o Secretaría.'
+
+
+def _ip_cliente(request):
+    """IP de quien hace el pedido. Detrás del proxy de Vercel, la que informa él."""
+    if settings.CONFIAR_EN_IP_DEL_PROXY:
+        ip = (request.META.get('HTTP_X_REAL_IP') or '').strip()
+        try:
+            return str(ipaddress.ip_address(ip))
+        except ValueError:
+            pass
+    return request.META.get('REMOTE_ADDR') or '0.0.0.0'
+
+
+def _limite_recuperacion_superado(ip):
+    """True si esta IP ya hizo el máximo de pedidos permitidos en la ventana (#294)."""
+    desde = timezone.now() - timedelta(minutes=settings.RECUPERAR_PASSWORD_VENTANA_MINUTOS)
+    IntentoRecuperacion.objects.filter(creado__lt=desde).delete()
+    return IntentoRecuperacion.objects.filter(ip=ip).count() >= settings.RECUPERAR_PASSWORD_LIMITE
+
+
 def recuperar_password(request):
     """
     El login es por DNI (no por email, ver CustomLoginView), así que acá
-    también se pide el DNI en vez de un email. Si esa cuenta tiene un email
-    cargado, se dispara el mismo flujo de siempre (link con token de un solo
-    uso, vía PasswordResetForm). Si no tiene email, o el DNI no existe, no se
-    manda nada - pero se muestra exactamente la misma pantalla de éxito en
-    los tres casos, para no revelar qué DNIs están registrados ni cuáles
-    tienen email. Quien no tenga email cargado tiene que pedirle a
-    Preceptoría/Secretaría que le blanquee la contraseña (ver
-    blanquear_password).
+    también se pide el DNI. Si esa cuenta tiene un email cargado, se manda el
+    link de siempre (token de un solo uso, vía PasswordResetForm) y la
+    pantalla siguiente dice a qué email, parcialmente oculto.
+
+    Desde la #283 el campo avisa si no hay cuenta con ese DNI, si no tiene
+    email o si está dada de baja: antes se mostraba la misma pantalla en todos
+    los casos para no revelar qué DNIs están registrados, y quien la usaba no
+    sabía si el correo había salido. Sin email, el camino es que Preceptoría o
+    Secretaría blanquee la contraseña (ver blanquear_password).
     """
-    if request.method == 'POST':
-        dni = (request.POST.get('dni') or '').strip()
-        usuario = Usuario.objects.filter(dni=dni).exclude(email__isnull=True).exclude(email='').first()
-        if usuario:
-            form = PasswordResetForm(data={'email': usuario.email})
-            if form.is_valid():
-                form.save(
-                    request=request,
-                    use_https=request.is_secure(),
-                    email_template_name='registration/password_reset_email.html',
-                    html_email_template_name='registration/password_reset_email_html.html',
-                    extra_email_context={'nombre_completo': usuario.nombre_completo},
-                )
-        return redirect('password_reset_done')
-    return render(request, 'registration/recuperar_pass.html')
+    if request.method != 'POST':
+        return render(request, 'registration/recuperar_pass.html')
+
+    ip = _ip_cliente(request)
+    if _limite_recuperacion_superado(ip):
+        logger.warning('Recuperar contraseña: la IP %s pasó el límite de pedidos.', ip)
+        error = (f'Hiciste muchos pedidos seguidos. Esperá {settings.RECUPERAR_PASSWORD_VENTANA_MINUTOS} '
+                 f'minutos y probá de nuevo, o pedí el blanqueo de la contraseña en Preceptoría o Secretaría.')
+        return render(request, 'registration/recuperar_pass.html', {'error': error}, status=429)
+    IntentoRecuperacion.objects.create(ip=ip)
+
+    # Se acepta con puntos o espacios: "30.111.222" es el mismo DNI
+    dni = re.sub(r'[\s.]', '', request.POST.get('dni') or '')
+    usuario = Usuario.objects.filter(dni=dni).first() if dni else None
+    if not dni:
+        error = 'Ingresá tu DNI.'
+    elif usuario is None:
+        error = 'No hay ninguna cuenta con ese DNI. Revisá que esté bien escrito.'
+    elif not usuario.is_active:
+        error = f'La cuenta con ese DNI está dada de baja. {MOTIVO_PRECEPTORIA}'
+    elif not usuario.email:
+        error = f'Tu cuenta no tiene un email cargado. {MOTIVO_PRECEPTORIA}'
+    elif not usuario.has_usable_password():
+        error = f'Tu cuenta no puede recuperar la contraseña por correo. {MOTIVO_PRECEPTORIA}'
+    else:
+        form = PasswordResetQueAvisa(data={'email': usuario.email})
+        form.is_valid()
+        form.save(
+            request=request,
+            use_https=request.is_secure(),
+            email_template_name='registration/password_reset_email.html',
+            html_email_template_name='registration/password_reset_email_html.html',
+            extra_email_context={'nombre_completo': usuario.nombre_completo},
+        )
+        if not form.envio_fallo:
+            request.session['recuperar_email'] = enmascarar_email(usuario.email)
+            return redirect('password_reset_done')
+        error = ('No pudimos mandar el correo en este momento. Probá de nuevo en un rato o pedí el blanqueo '
+                 'de la contraseña en Preceptoría o Secretaría.')
+    return render(request, 'registration/recuperar_pass.html', {'error': error, 'dni': dni})
+
 
 class CustomPasswordResetDoneView(PasswordResetDoneView):
     template_name = 'registration/password_reset_done.html'
 
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        # A qué email se mandó: lo deja recuperar_password, y se muestra una sola vez
+        context['email'] = self.request.session.pop('recuperar_email', None)
+        context['dias_link'] = max(1, settings.PASSWORD_RESET_TIMEOUT // 86400)
+        return context
+
 class CustomPasswordResetConfirmView(PasswordResetConfirmView):
     template_name = 'registration/password_reset_confirm.html'
+    form_class = ElegirPasswordForm
     success_url = reverse_lazy('password_reset_complete')
 
 class CustomPasswordResetCompleteView(PasswordResetCompleteView):

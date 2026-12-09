@@ -14,7 +14,7 @@
       <div class="rounded-xl bg-slate-50 p-4 text-sm">
         <p class="text-tinta-900"><span class="font-medium">Estudiante:</span> {{ usuarios_materia.usuario }}</p>
         <p class="mt-1 text-tinta-900"><span class="font-medium">Materia:</span> {{ usuarios_materia.materia }}</p>
-        <p class="mt-1 text-tinta-900" id="modalidadAlumno" data-modalidad="{{ usuarios_materia.modalidad }}"><span class="font-medium">Modalidad:</span> {{ usuarios_materia.get_modalidad_display }}</p>
+        <p class="mt-1 text-tinta-900" id="modalidadAlumno" data-modalidad="{{ usuarios_materia.modalidad }}"><span class="font-medium">Modalidad:</span> {{ usuarios_materia.get_modalidad_display|default:"—" }}</p>
       </div>
 
       <div id="div_nota_cursada">
