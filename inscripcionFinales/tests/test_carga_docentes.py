@@ -9,8 +9,10 @@ Tests de la carga masiva de docentes (#285).
 - Sin columna Rol, se usa el rol elegido al subir el archivo (por defecto, Estudiante).
 - El resultado dice qué docentes quedaron sin materias y qué materias o carreras no están.
 """
+import re
+
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import TestCase
+from django.test import TestCase, override_settings
 
 from inscripcionFinales.models import Carrera, Materia, RegistroAuditoria, Usuario, usuarios_materia
 from inscripcionFinales.tests.test_views import crear_usuario
@@ -159,3 +161,36 @@ class CargaMasivaDocentesTest(TestCase):
         """'Teléfono 1' (como figura en la pantalla) antes se ignoraba: el código leía 'Telefono 1'."""
         self.subir("NOMBRE,documento,Teléfono 1\nIris Alumna,22555666,2211234567\n")
         self.assertEqual(Usuario.objects.get(dni='22555666').telefono_1, '2211234567')
+
+
+@override_settings(PASSWORD_HASHERS=[
+    'django.contrib.auth.hashers.PBKDF2PasswordHasher',
+    'inscripcionFinales.hashers.PBKDF2ProvisoriaHasher',
+])
+class CargaMasivaPasswordProvisoriaTest(TestCase):
+    """
+    #291: la contraseña aleatoria de la carga masiva se guarda con un hash
+    liviano, porque con el de siempre (≈1 millón de vueltas) 128 docentes no
+    entran en el tiempo de una función de Vercel. En el primer login Django la
+    vuelve a guardar con el hash normal.
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.directivo = crear_usuario('dir_provisoria@test.com', 'Directivo', 'Directiva', 20000002)
+
+    def test_la_contrasena_mostrada_sirve_y_al_entrar_pasa_al_hash_normal(self):
+        self.client.force_login(self.directivo)
+        respuesta = self.client.post('/cargaMasivaEstudiantes/', {'csv_file': SimpleUploadedFile(
+            'u.csv', b'Nombre estudiante,Documento estudiante,Rol\nDora Docente,20777888,Profesor\n',
+            content_type='text/csv')})
+        dora = Usuario.objects.get(dni='20777888')
+        self.assertTrue(dora.password.startswith('pbkdf2_sha256_provisoria$'))
+        password = re.search(r'20777888.*?<code[^>]*>([^<]+)</code>', respuesta.content.decode(), re.S)
+        self.assertIsNotNone(password, 'la pantalla tiene que mostrar la contraseña provisoria')
+
+        self.client.logout()
+        respuesta = self.client.post('/accounts/login/', {'username': '20777888', 'password': password.group(1)})
+        self.assertEqual(respuesta.status_code, 302)
+        dora.refresh_from_db()
+        self.assertTrue(dora.password.startswith('pbkdf2_sha256$'))

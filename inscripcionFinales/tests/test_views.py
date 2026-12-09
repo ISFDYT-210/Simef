@@ -1766,6 +1766,15 @@ class RecuperarPasswordPorDniTest(TestCase):
     def test_dni_vacio_pide_el_dni(self):
         self.assertContains(self.client.post('/recuperar_pass/', {'dni': '  '}), 'Ingresá tu DNI.')
 
+    def test_el_nombre_en_el_correo_html_va_escapado(self):
+        """#300: el HTML del correo no puede dejar pasar etiquetas del nombre."""
+        crear_usuario('nombre_raro@test.com', 'Estudiante', 'Ana <b>Bold</b> & Cía', 73)
+        self.client.post('/recuperar_pass/', {'dni': '73'})
+        html, _ = mail.outbox[0].alternatives[0]
+        self.assertIn('Ana &lt;b&gt;Bold&lt;/b&gt; &amp; Cía', html)
+        self.assertNotIn('<b>Bold</b>', html)
+        self.assertIn('/reset/', html)  # el link sigue entero
+
     def test_el_link_del_correo_usa_el_token_de_django(self):
         self.client.post('/recuperar_pass/', {'dni': '70'})
         cuerpo = mail.outbox[0].body
