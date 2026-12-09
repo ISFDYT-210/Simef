@@ -270,3 +270,10 @@ class AuditoriaDeEdicionTest(Escenario):
         self.alumno.refresh_from_db()
         self.assertEqual(self.alumno.ciudad, 'Lanús')
         self.assertFalse(RegistroAuditoria.objects.filter(modelo_afectado='Usuario').exists())
+
+    def test_email_vacio_sin_cambios_no_registra(self):
+        Usuario.objects.filter(pk=self.alumno.pk).update(email='')
+        self.alumno.refresh_from_db()
+        self.client.force_login(self.directivo)
+        self.client.post(f'/edit_user/{self.alumno.pk}', self.datos(self.alumno, rol='Estudiante', email=''))
+        self.assertFalse(RegistroAuditoria.objects.filter(modelo_afectado='Usuario').exists())

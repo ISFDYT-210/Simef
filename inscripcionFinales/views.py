@@ -201,17 +201,23 @@ class editUser(UpdateView):
 
         # Si todo está bien, guardar y mostrar mensaje de éxito. form.instance
         # ya trae los valores nuevos: los anteriores se leen de la base.
-        anterior = Usuario.objects.get(pk=self.object.pk)
-        response = super().form_valid(form)
-        cambios = [(campo, getattr(anterior, campo), getattr(self.object, campo))
-                   for campo in ('rol', 'email', 'dni', 'nombre_completo', 'is_active')
-                   if getattr(anterior, campo) != getattr(self.object, campo)]
-        if cambios:
-            registrar_auditoria(
-                self.request, f'Editó la cuenta de {anterior.nombre_completo or anterior.dni}',
-                'Usuario', self.object.pk,
-                valor_anterior='; '.join(f'{campo}: {antes}' for campo, antes, _ in cambios),
-                valor_nuevo='; '.join(f'{campo}: {despues}' for campo, _, despues in cambios))
+        # Atómico: no puede quedar una edición sin su registro de auditoría.
+        with transaction.atomic():
+            anterior = Usuario.objects.get(pk=self.object.pk)
+            response = super().form_valid(form)
+            # El form guarda '' como None: eso no es un cambio, ni se muestra "None"
+            def valor(usuario, campo):
+                v = getattr(usuario, campo)
+                return '' if v is None else v
+            cambios = [(campo, valor(anterior, campo), valor(self.object, campo))
+                       for campo in ('rol', 'email', 'dni', 'nombre_completo', 'is_active')]
+            cambios = [(campo, antes, despues) for campo, antes, despues in cambios if antes != despues]
+            if cambios:
+                registrar_auditoria(
+                    self.request, f'Editó la cuenta de {anterior.nombre_completo or anterior.dni}',
+                    'Usuario', self.object.pk,
+                    valor_anterior='; '.join(f'{campo}: {antes}' for campo, antes, _ in cambios),
+                    valor_nuevo='; '.join(f'{campo}: {despues}' for campo, _, despues in cambios))
         messages.success(self.request, 'El usuario se ha editado correctamente.')
         return response
     
