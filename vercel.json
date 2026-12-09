@@ -1,40 +1,20 @@
 {
-
-
-    "version":2,
-    "builds": [
-
-
-        {
-            "src":"gestionInstituto/wsgi.py",
-            "use":"@vercel/python",
-            "config": { "maxLambdaSize": "15mb"}
-
-
-        }
-
-
-
-
-
-
-    ],
-
-
-    "routes" : [
-
-
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "fluid": true,
+  "version": 2,
+  "builds": [
     {
-
-
-        "src":"/(.*)",
-        "dest": "gestionInstituto/wsgi.py"
-
-
+      "src": "gestionInstituto/wsgi.py",
+      "use": "@vercel/python",
+      "config": {
+        "maxLambdaSize": "15mb"
+      }
     }
-
-
-    ]
-
-
+  ],
+  "routes": [
+    {
+      "src": "/(.*)",
+      "dest": "gestionInstituto/wsgi.py"
+    }
+  ]
 }
