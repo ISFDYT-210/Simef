@@ -4,9 +4,11 @@ from datetime import timedelta
 
 from django.contrib.auth.hashers import make_password
 from django.contrib.auth.models import AbstractBaseUser, BaseUserManager, PermissionsMixin
+from django.core.exceptions import ValidationError
 from django.core.validators import RegexValidator
 from django.db import models
 from django.db.models import Q
+from django.db.models.functions import Lower, Trim
 from django.utils import timezone
 from .choices import ESTADO_CIVIL_CHOICES, SEXO_CHOICES, MODALIDAD_CHOICES
 
@@ -409,9 +411,27 @@ class Materia(models.Model):
         ('Viernes', 'Viernes'),
     )
     dia = models.CharField(max_length=20, choices=DIA_CHOICES, default='Lunes')
-    
+
+    class Meta:
+        # Red de seguridad en la base; acentos y espacios los controla clean().
+        constraints = [models.UniqueConstraint(Lower(Trim('nombre_materia')), 'carrera', 'anio',
+                                               name='materia_unica_por_carrera_y_anio')]
+
     def __str__(self):
         return self.nombre_materia
+
+    def repetida(self):
+        """Otra materia (de alta o de baja) con el mismo nombre en la misma carrera y año."""
+        from .carga_masiva import clave  # carga_masiva importa este módulo
+        otras = Materia.objects.filter(carrera_id=self.carrera_id, anio=self.anio).exclude(pk=self.pk)
+        return next((m for m in otras if clave(m.nombre_materia) == clave(self.nombre_materia)), None)
+
+    def clean(self):
+        otra = self.repetida()
+        if otra:
+            baja = '' if otra.activo else ' (dada de baja: se puede reactivar desde "Dados de baja")'
+            raise ValidationError({'nombre_materia': f'Ya existe "{otra.nombre_materia}" en esa carrera '
+                                                     f'y año{baja}.'})
 
     
 

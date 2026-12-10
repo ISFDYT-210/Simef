@@ -1559,10 +1559,6 @@ def alta_masiva_materia(request):
                         errores.append(f'Fila {numero_fila}: Carrera no encontrada ({nombre_carrera})')
                         continue
 
-                    if Materia.objects.filter(nombre_materia__iexact=nombre_materia, carrera=carrera_obj).exists():
-                        materias_duplicadas += 1
-                        continue
-
                     profesor_obj = None
                     dni_profesor = fila.get('Profesor DNI', '').strip()
                     if dni_profesor:
@@ -1575,6 +1571,10 @@ def alta_masiva_materia(request):
                     anio = fila.get('Año', '').strip() or '1'
                     if anio not in anios_validos:
                         errores.append(f'Fila {numero_fila}: Año inválido. Opciones: {", ".join(anios_validos)}')
+                        continue
+
+                    if Materia(nombre_materia=nombre_materia, carrera=carrera_obj, anio=int(anio)).repetida():
+                        materias_duplicadas += 1
                         continue
 
                     dia = fila.get('Día', '').strip() or 'Lunes'
