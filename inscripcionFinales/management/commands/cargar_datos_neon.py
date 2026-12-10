@@ -137,15 +137,13 @@ class Command(BaseCommand):
 
                 anio_num = int(ano[0]) if ano and ano[0].isdigit() else 1
 
-                materia, created = Materia.objects.get_or_create(
-                    nombre_materia=nombre,
-                    carrera=carrera,
-                    defaults={'anio': anio_num},
-                )
-                if created:
-                    materias_creadas += 1
-                else:
+                # Misma regla que el alta: nombre sin acentos ni mayúsculas, carrera y año.
+                materia = Materia(nombre_materia=nombre, carrera=carrera, anio=anio_num)
+                if materia.repetida():
                     materias_existentes += 1
+                else:
+                    materia.save()
+                    materias_creadas += 1
 
             if dry_run:
                 transaction.set_rollback(True)

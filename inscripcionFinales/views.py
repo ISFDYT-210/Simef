@@ -674,13 +674,23 @@ def lista_materias_admin(request):
     
     return render(request, 'materias/lista_materias_admin.html', {'materias': materias, 'carreras': carreras})    
 
+def _guardar_materia(form):
+    """Guarda; si otra persona cargó la misma materia recién (la base la rechaza), avisa como clean()."""
+    try:
+        with transaction.atomic():
+            form.save()
+    except IntegrityError:
+        form.add_error('nombre_materia', 'Ya existe una materia con ese nombre en esa carrera y año.')
+        return False
+    return True
+
+
 @capacidad_requerida('gestionar_materias')
 def alta_materia(request):
     if request.method == 'POST':
         form = MateriaForm(request.POST)
-        if form.is_valid():
-           form.save()
-           return redirect('exito_alta_materia')
+        if form.is_valid() and _guardar_materia(form):
+            return redirect('exito_alta_materia')
           
     else:
         form = MateriaForm()
@@ -1649,8 +1659,7 @@ def editar_materia(request, id):
     
     if request.method == 'POST':
         form = MateriaForm(request.POST, instance=materia)
-        if form.is_valid():
-            form.save()
+        if form.is_valid() and _guardar_materia(form):
             return redirect('exito_cambios_materia')
     else:
         form = MateriaForm(instance=materia)
